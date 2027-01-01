@@ -693,6 +693,31 @@ export interface JoinGroupCallOptions {
     [k: string]: any
 }
 
+export interface DialCallOptions {
+    /** pass a video file to make it a video call (also sets the offer video node) */
+    videoInput?: string
+    videoQuality?: Partial<VideoQuality>
+    audioQuality?: Partial<AudioQuality>
+    relayTimeoutMs?: number
+    /** when false, only the offer is sent (no media connect) */
+    autoConnect?: boolean
+    [k: string]: any
+}
+
+export interface AnswerCallOptions {
+    isVideo?: boolean
+    /** defer the <accept> until the caller's first <mute_v2> (default true) */
+    deferToMuteV2?: boolean
+    requestJid?: string
+    videoInput?: string
+    audioQuality?: Partial<AudioQuality>
+    videoQuality?: Partial<VideoQuality>
+    connectMedia?: boolean
+    relayTimeoutMs?: number
+    muteTimeoutMs?: number
+    [k: string]: any
+}
+
 /** Either a plain media source path or an audio+video object. */
 export type CallAudioInput =
     | string
@@ -1173,6 +1198,52 @@ export interface WASocket {
         callKey: Buffer
         callKeyHex: string
     }>
+    /** [MOD] one-shot voice call: offer + connect + stream audio. Accepts a
+     *  bare number ('9476...') or a full jid. Returns the live media session. */
+    dialCall(
+        toJid: string,
+        audioInput?: CallAudioInput,
+        opts?: DialCallOptions
+    ): Promise<{ offer: { id: string; to: string; callKey: Buffer; callKeyHex: string }; session: WACallMediaSession | null }>
+    /** [MOD] one-shot video call: offer (video) + connect + stream audio+video. */
+    dialVideoCall(
+        toJid: string,
+        audioInput: CallAudioInput,
+        videoInput: string,
+        opts?: DialCallOptions
+    ): Promise<{ offer: { id: string; to: string; callKey: Buffer; callKeyHex: string }; session: WACallMediaSession | null }>
+    /** [MOD] answer an incoming 1:1 call (audio). Deferred until the caller's
+     *  first <mute_v2> by default (deferToMuteV2). */
+    answerCall(
+        callId: string,
+        callFrom: string,
+        audioInput?: CallAudioInput,
+        opts?: AnswerCallOptions
+    ): Promise<any>
+    /** [MOD] answer an incoming 1:1 VIDEO call; streams audio + video. */
+    answerVideoCall(
+        callId: string,
+        callFrom: string,
+        audioInput: CallAudioInput,
+        videoInput: string,
+        opts?: AnswerCallOptions
+    ): Promise<any>
+    /** [MOD] join an active group call and stream audio (one-shot). */
+    joinCall(
+        groupJid: string,
+        audioInput?: CallAudioInput,
+        opts?: JoinGroupCallOptions
+    ): Promise<WACallMediaSession>
+    /** [MOD] join an active group VIDEO call and stream audio+video. */
+    joinVideoCall(
+        groupJid: string,
+        audioInput: CallAudioInput,
+        videoInput: string,
+        opts?: JoinGroupCallOptions
+    ): Promise<WACallMediaSession>
+    /** [MOD] hang up any call: stops local media, then sends <terminate>.
+     *  callFrom is optional for group calls (local teardown only). */
+    hangupCall(callId: string, callFrom?: string, reason?: string): Promise<void>
     rejectCall(callId: string, callFrom: string): Promise<void>
     /**
      * [MOD] answer an incoming call.
