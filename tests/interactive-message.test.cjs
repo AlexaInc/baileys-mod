@@ -8,7 +8,7 @@
  */
 'use strict'
 const assert = require('assert')
-const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList, planSingleSelectPerDevice } = require('../lib/Utils/messages')
+const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList, planSingleSelectPerDevice, planQrUrlExtras } = require('../lib/Utils/messages')
 const { mirrorListResponseAsSingleSelect } = require('../lib/Utils/decode-wa-message')
 const WAProto = require('../WAProto').proto
 
@@ -141,6 +141,17 @@ async function run() {
     assert.strictEqual(plan.sections[0].rows[0].rowId, '.menu_util', 'plan Send2 rows carried over')
     assert.strictEqual(planSingleSelectPerDevice({ text: 'hi' }), null, 'plan: no interactiveButtons -> null')
     assert.strictEqual(planSingleSelectPerDevice({ interactiveButtons: [{ name: 'cta_url', buttonParamsJson: '{}' }] }), null, 'plan: no single_select -> null')
+    const qrBtn = (t, id) => ({ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: t, id }) })
+    const urlBtn = (t, url) => ({ name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: t, url }) })
+    const qrPlan = planQrUrlExtras({ image: IMG, caption: 'MENU', footer: 'Powered by HANSAKA', interactiveButtons: [qrBtn('Main', '.menu_util'), qrBtn('Owners', '.menu_owner'), urlBtn('Panel', 'https://example.com'), urlBtn('Explore', 'https://example.org')] })
+    assert.ok(qrPlan, 'qrplan: QR+URL -> plan')
+    assert.strictEqual(qrPlan.sections[0].rows.length, 2, 'qrplan: 2 QR rows')
+    assert.strictEqual(qrPlan.sections[0].rows[0].rowId, '.menu_util', 'qrplan: row id carries QR id')
+    assert.strictEqual(qrPlan.urlButtons.length, 2, 'qrplan: 2 url buttons')
+    assert.strictEqual(planQrUrlExtras({ interactiveButtons: [qrBtn('Main', '.menu_util')] }), null, 'qrplan: QR only -> null')
+    assert.strictEqual(planQrUrlExtras({ interactiveButtons: [urlBtn('Panel', 'https://example.com')] }), null, 'qrplan: URL only -> null')
+    assert.strictEqual(planQrUrlExtras({ interactiveButtons: [qrBtn('Main', '.menu_util'), { name: 'single_select', buttonParamsJson: '{}' }, urlBtn('Panel', 'https://example.com')] }), null, 'qrplan: single_select present -> null (SS flow owns it)')
+    assert.strictEqual(planQrUrlExtras({ text: 'hi' }), null, 'qrplan: no interactiveButtons -> null')
     // generated list payload is clean single-content
     m = await generateWAMessageContent(listContent, { ...options, getUrlInfo: async () => undefined })
     assert.deepStrictEqual(Object.keys(m), ['listMessage'], 'translated list generates clean listMessage only')
