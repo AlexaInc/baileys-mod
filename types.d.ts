@@ -732,6 +732,23 @@ export type CallAudioInput =
  * A live call media session. Handles ICE connectivity, RTP/SRTP and the
  * FFmpeg media pump. Emits: 'connected' (pair), 'rtp', 'trackEnd', 'closed'.
  */
+/** One queueable playback item (audio and/or video source). */
+export interface CallTrack {
+    audio?: string
+    video?: string
+    audioQuality?: Partial<AudioQuality>
+    videoQuality?: Partial<VideoQuality>
+    title?: string
+}
+
+/** Snapshot of the playback queue (see WACallMediaSession.getQueue). */
+export interface CallQueueSnapshot {
+    paused: boolean
+    current: (CallTrack & { positionSec: number }) | null
+    upcoming: CallTrack[]
+    length: number
+}
+
 export class WACallMediaSession extends EventEmitter {
     callId: string
     callKey: Buffer | null
@@ -782,6 +799,23 @@ export class WACallMediaSession extends EventEmitter {
 
     stopAudio(): void
     stopVideo(): void
+
+    /** Append a track to the playback queue; starts immediately if idle. */
+    append(input: string | CallTrack, opts?: CallTrack): CallQueueSnapshot
+    /** Alias of append(). */
+    enqueue(input: string | CallTrack, opts?: CallTrack): CallQueueSnapshot
+    /** Pause the current track (silence sent, position kept). */
+    pause(): boolean
+    /** Resume a paused track from the kept position (input-seek). */
+    resume(): boolean
+    /** Skip the current track; plays the next queued one (or silence). */
+    skip(): boolean
+    /** Drop all upcoming tracks (current keeps playing). */
+    clearQueue(): CallQueueSnapshot
+    /** Stop playback entirely (queue + current cleared, silence sent). */
+    stopQueue(): CallQueueSnapshot
+    /** Queue snapshot with the current track's play position. */
+    getQueue(): CallQueueSnapshot
     close(): void
 
     on(event: 'connected', listener: (pair: { ip: string; port: number }) => void): this
@@ -793,6 +827,8 @@ export class WACallMediaSession extends EventEmitter {
         event: 'trackEnd',
         listener: (info: { kind: 'audio' | 'video'; skipped: boolean }) => void
     ): this
+    on(event: 'trackStart', listener: (info: { track: CallTrack; positionSec: number }) => void): this
+    on(event: 'queueUpdate', listener: (snapshot: CallQueueSnapshot) => void): this
     on(event: 'closed', listener: () => void): this
     on(event: string, listener: (...args: any[]) => void): this
 }

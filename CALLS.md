@@ -191,6 +191,16 @@ session.streamMedia(input, { audio: {...}, video: { preset: '480p' } })
 session.close()             // leave the call / tear down transport
 ```
 
+### Playback queue (append / pause / skip)
+
+`WACallMediaSession` carries an NTGCalls-style FIFO queue:
+
+- `append(track)` / `enqueue(track)` — track = path or `{audio, video, audioQuality, videoQuality, title}`; starts immediately when idle.
+- Natural advance: ffmpeg EOF marks the source ended; the send tick advances when the frame queue is drained (all decoded frames sent) — never mid-track.
+- `pause()` swaps the source to generated silence and remembers the played offset (`positionSec`); `resume()` re-opens the file with ffmpeg input-seek (`-ss offset`) — pipe/URL sources that can't seek restart from the beginning.
+- `skip()` cuts the current track immediately (queued frames dropped) and plays the next; `clearQueue()` drops upcoming only; `stopQueue()` halts to silence. `getQueue()` returns `{paused, current (+positionSec), upcoming, length}`; `trackStart`/`queueUpdate` events fire on changes.
+- Manual `streamAudio()`/`stopAudio()` exit queue mode (legacy behavior preserved). Paired per-track `video` starts/stops with its track.
+
 ## Multiple simultaneous calls
 
 The session layer is multi-call by construction (NTGCalls-style): `callMediaSessions` is a `Map` keyed by `callId`, and every `WACallMediaSession` owns its UDP socket, DTLS/DataChannel transport, persistent `mlowenc` process, and ffmpeg audio/video pipelines. Nothing media-related is a module-level singleton, so N calls stream concurrently and independently:

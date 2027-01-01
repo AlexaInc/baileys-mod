@@ -160,6 +160,7 @@ import makeWASocket from '@alexainc/baileys-mod'
     - [Handling Incoming Calls](#handling-incoming-calls)
     - [Joining a Group Call Manually](#joining-a-group-call-manually)
     - [Media Sessions](#media-sessions)
+        - [Queue, Pause & Skip](#queue-pause--skip)
     - [Multiple Simultaneous Calls](#multiple-simultaneous-calls)
     - [Complete Example](#complete-example)
 - [Send States in Chat](#send-states-in-chat)
@@ -2205,6 +2206,30 @@ session.streamVideo('/path/to/clip.mp4', { preset: '720p' })
 session.stopVideo()
 ```
 
+
+#### Queue, pause & skip
+
+For music-bot style playback, each session carries a FIFO playback queue:
+
+```ts
+session.append('/path/to/song1.wav')                     // plays now (idle) or queues
+session.append({ audio: '/path/to/song2.wav', title: 'Second' })
+session.enqueue('/path/to/song3.wav')                    // alias of append
+
+session.pause()       // silence out, position kept
+session.resume()      // input-seek back to the paused position
+session.skip()        // next track (silence when the queue is empty)
+session.clearQueue()  // drop upcoming tracks (current keeps playing)
+session.stopQueue()   // stop everything, send silence
+
+console.log(session.getQueue())
+// { paused, current: { audio, title, positionSec }, upcoming: [...], length }
+
+session.on('trackStart', ({ track }) => console.log('now playing', track.title))
+session.on('queueUpdate', (snapshot) => { /* persist queue state */ })
+```
+
+Tracks advance automatically when the current one finishes (all decoded frames sent). A track may carry a paired `video` source too — it starts/stops with the track, and audio EOF drives advancement. Calling `streamAudio()` manually exits queue mode (legacy one-shot behavior).
 
 ### Multiple simultaneous calls
 
