@@ -321,6 +321,14 @@ const srtpSalt = callKdf(callKey, CALL_KDF_LABELS.SRTP_SALT, 14)
 > account and unfiltered UDP, neither of which exists in CI. Expect to iterate
 > on relay/`warp` binding details the first time you point this at production.
 
+## WhatsApp Web version code
+
+The bundled WhatsApp Web version (`lib/Defaults/baileys-version.json`, used as the default connection `version`) is **[2, 3000, 1060740457]** — the same code official Baileys 7.4.0 bundles (2026-12-31). It was previously 1043853937, which risked `405 Connection Failure` loops as WhatsApp retired older client revisions (upstream issue WhiskeySockets/Baileys#2987).
+
+- `fetchLatestBaileysVersion()` fetches the official upstream JSON (`WhiskeySockets/Baileys/master/src/Defaults/baileys-version.json`, kept in sync with `packages/baileys` upstream). It previously pointed at a third-party fork returning an ancient `[2, 3000, 1030831524]`.
+- `fetchLatestWaWebVersion()` fetches the live client revision from `web.whatsapp.com/sw.js` (1061327623 at update time) for bleeding-edge sessions.
+- Note: official Baileys 7.4.0 is a new ESM/Rust-core (protococktail + libsignal) codebase; this mod remains on the pre-7.4 CommonJS base with native call media, with only the version code (and version-fetch URL) synced. A full 7.4.0 port + call-media re-integration is a separate project.
+
 ## Requirements
 
 - `ffmpeg` on `PATH` (for `streamAudio`/`streamVideo`/`connectCall`).

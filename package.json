@@ -1,6 +1,6 @@
 {
   "name": "@alexainc/baileys-mod",
-  "version": "7.3.2",
+  "version": "7.3.3",
   "description": "WhatsApp API with native call media (audio/video) streaming - modified by hansaka@alexainc",
   "keywords": [
     "whatsapp",
@@ -39,7 +39,7 @@
     "test": "jest",
     "verify:types": "./verify_all.sh",
     "test:types": "tsc --noEmit --strict types.d.ts",
-    "test:call": "jest tests/call.test.js --runInBand --forceExit --silent && node tests/call-video.test.cjs && node tests/call-connect.test.cjs && node tests/call-api.test.cjs && node tests/call-queue.test.cjs",
+    "test:call": "jest tests/call.test.js --runInBand --forceExit --silent && node tests/call-video.test.cjs && node tests/call-connect.test.cjs && node tests/call-api.test.cjs && node tests/call-queue.test.cjs && node tests/whatsapp-version.test.cjs",
     "test:call:real": "node examples/call-tester.js"
   },
   "dependencies": {
