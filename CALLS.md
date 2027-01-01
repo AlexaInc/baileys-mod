@@ -329,6 +329,14 @@ The bundled WhatsApp Web version (`lib/Defaults/baileys-version.json`, used as t
 - `fetchLatestWaWebVersion()` fetches the live client revision from `web.whatsapp.com/sw.js` (1061327623 at update time) for bleeding-edge sessions.
 - Note: official Baileys 7.4.0 is a new ESM/Rust-core (protococktail + libsignal) codebase; this mod remains on the pre-7.4 CommonJS base with native call media, with only the version code (and version-fetch URL) synced. A full 7.4.0 port + call-media re-integration is a separate project.
 
+## Group sender-key identity & call-timeout guard (2027-01-01 fixes)
+
+Two field failures fixed together:
+
+- **Group messages stuck on "Waiting for this message"** — the group sender key in Signal storage is keyed by `(group, sender identity)`, but `sender-key-memory` (which devices already received distribution) was keyed by bare device JID. When a group migrated PN→LID addressing (all live groups are now `lid` mode) or the bot re-paired, a *new* sender key was created but never distributed, because the memory map claimed every device already had it. The map is now scoped by sender identity (`${groupSenderIdentity}|${deviceJid}`); legacy bare keys never match, so the next group message re-distributes once and self-migrates.
+- **Calls dropping ~45s in with `<terminate reason="timeout">`** — any timeout stanza tore down the media session and emitted a `timeout` call event, even when the call was established with live peer media (the phone kept sending `transport` keepalives afterwards). Now a timeout arriving on an established call (connected session + peer media within 15s, via `_lastMediaInAt`) is logged as spurious and ignored: session kept, no timeout event. Real ringing timeouts (no peer media yet) and reject/terminate still tear down. Raw terminal nodes are logged (`[MOD] terminal call node (raw)`).
+- **Deferred-accept race (incoming calls)** — a caller's `<mute_v2>` arriving *before* `acceptCall` registered its pending accept was lost, delaying `<accept>` to the 60s safety timer while the caller ringing-times-out at ~45s. `muteV2Seen` now remembers early mute_v2 arrivals and releases the accept immediately; the safety default is 20s. Transport type-3 replies also survive offer-cache expiry (live session fallback + TTL touch on the 5-minute call-offer cache).
+
 ## Requirements
 
 - `ffmpeg` on `PATH` (for `streamAudio`/`streamVideo`/`connectCall`).
