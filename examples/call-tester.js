@@ -361,10 +361,17 @@ function preflight() {
 
     // mlowenc — required for MLow-negotiating peers (all modern WA clients).
     // Resolution mirrors lib/Utils/call-media.js: env → bundled → PATH.
-    const bundledBin = path.join(__dirname, '..', 'tools', 'mlowenc', 'bin', process.platform === 'win32' ? 'mlowenc.exe' : 'mlowenc')
+    const exeName = process.platform === 'win32' ? 'mlowenc.exe' : 'mlowenc'
+    const platName = process.platform === 'win32' ? 'windows' : process.platform
+    const archName = process.arch === 'x64' ? 'amd64' : process.arch
+    const bundledCandidates = [
+        path.join(__dirname, '..', 'tools', 'mlowenc', 'bin', `${platName}-${archName}`, exeName),
+        path.join(__dirname, '..', 'tools', 'mlowenc', 'bin', exeName),
+    ]
+    const bundledBin = bundledCandidates.find((p) => fs.existsSync(p))
     let mlowDesc = null
     if (process.env.CALL_MLOWENC && fs.existsSync(process.env.CALL_MLOWENC)) mlowDesc = `${process.env.CALL_MLOWENC} (CALL_MLOWENC)`
-    else if (fs.existsSync(bundledBin)) mlowDesc = `${bundledBin} (bundled)`
+    else if (bundledBin) mlowDesc = `${bundledBin} (bundled)`
     else if (!spawnSync('mlowenc', [], { encoding: 'utf8' }).error) mlowDesc = 'mlowenc (PATH)'
     if (mlowDesc) {
         say(`[preflight] mlowenc OK (${mlowDesc})`)

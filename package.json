@@ -26,7 +26,7 @@
     "lib/*",
     "WAProto/*",
     "engine-requirements.js",
-    "tools/mlowenc/bin/*"
+    "tools/mlowenc/bin"
   ],
   "scripts": {
     "changelog:last": "conventional-changelog -p angular -r 2",

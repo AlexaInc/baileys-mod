@@ -10,8 +10,9 @@ download or manual build step is needed to place real calls.
 
 | Path | What |
 | --- | --- |
-| `bin/mlowenc` | Linux x86-64 binary (statically linked) |
-| `bin/mlowenc.exe` | Windows x86-64 binary |
+| `bin/linux-amd64/mlowenc`, `bin/linux-arm64/mlowenc` | Linux binaries (statically linked) |
+| `bin/windows-amd64/mlowenc.exe`, `bin/windows-arm64/mlowenc.exe` | Windows binaries |
+| `bin/darwin-amd64/mlowenc`, `bin/darwin-arm64/mlowenc` | macOS binaries |
 | `main.go` | Source (pure Go; wraps `github.com/purpshell/meowcaller/mlow`) |
 | `build.sh` / `build.ps1` | Rebuild both binaries from source |
 
@@ -20,12 +21,16 @@ download or manual build step is needed to place real calls.
 `lib/Utils/call-media.js` resolves the encoder in this order:
 
 1. `CALL_MLOWENC` env var (explicit override, any OS)
-2. Bundled binary for your platform: `tools/mlowenc/bin/mlowenc[.exe]`
+2. Bundled binary for your platform+arch:
+   `tools/mlowenc/bin/<platform>-<arch>/mlowenc[.exe]`
+   (linux/windows/darwin × amd64/arm64 — **any OS works out of the box**)
 3. `mlowenc` on `PATH`
 
 So `git clone` → `npm install` → `npm run test:call:real` just works.
 Note: when installing from npm, the `bin/` binaries are included via the
-`files` field in `package.json`.
+`files` field in `package.json` (verified with `npm pack`).
+The library (`lib/Utils/call-media.js`) resolves the right binary for the
+host platform automatically — the tester script is not involved.
 
 ## Wire protocol
 
@@ -41,7 +46,7 @@ Requires Go ≥ 1.25 (`GOTOOLCHAIN=go1.25.0` auto-downloads the toolchain):
 
 ```sh
 cd tools/mlowenc
-./build.sh        # Linux/macOS — builds bin/mlowenc + bin/mlowenc.exe
+./build.sh        # Linux/macOS — builds all bin/<os>-<arch>/ binaries
 # or on Windows PowerShell:
 ./build.ps1
 ```
