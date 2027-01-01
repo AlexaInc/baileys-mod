@@ -1,33 +1,37 @@
 /**
  * ============================================================================
- *  call-demo.js — Real interactive call test bot
+ *  call-demo.js — interactive call test bot (voice + video + group)
  * ============================================================================
  *
- *  Part of @alexainc/baileys-mod
+ *  Part of @alexainc/baileys-mod — demonstrates the full calling API:
+ *    dialCall / dialVideoCall / answerCall / answerVideoCall /
+ *    joinCall / joinVideoCall / hangupCall
  *
  *  WHAT THIS DOES:
- *    - Connects to WhatsApp (shows QR in terminal or uses pairing code)
- *    - Receives incoming calls → prints full call details, auto-answers,
- *      connects ICE media transport (if ffmpeg is on PATH you can stream audio)
- *    - Sends outgoing calls via the !call <number> text command
- *    - Reports every call event with timestamps in terminal
- *    - Gracefully handles reject / terminate / timeout
+ *    - Connects to WhatsApp (QR in terminal, or pairing code with --pairing)
+ *    - Incoming 1:1 calls  -> auto-answers (voice or video)
+ *    - Incoming group calls -> auto-joins (audio or video)
+ *    - Streams an audio file (and a video file on video calls) into the call
+ *    - Places outgoing calls from WhatsApp text commands sent TO this bot
  *
  *  RUN:
- *    node examples/call-demo.js                        # QR login
- *    WA_NUMBER=94XXXXXXXXX node examples/call-demo.js --pairing  # pairing code
+ *    node examples/call-demo.js
+ *    WA_NUMBER=94XXXXXXXXX node examples/call-demo.js --pairing   # pairing code
  *
- *  CALL FROM ANOTHER ACCOUNT:
- *    Simply call the linked number from your phone WhatsApp — the bot will
- *    auto-answer and print the decrypted media callKey + ICE result.
+ *  ENV:
+ *    CALL_AUDIO=/path/to/song.wav        audio streamed into every call
+ *    CALL_VIDEO=/path/to/clip.mp4        video streamed on video calls
+ *    CALL_VIDEO_PRESET=360p              144p|240p|360p|480p|720p|1080p (default 360p)
+ *    CALL_MLOWENC=/path/to/mlowenc       MLow encoder binary (recommended)
  *
- *  PLACE A CALL FROM THIS BOT:
- *    Send a WhatsApp message to THIS bot's number:
- *      !call 94XXXXXXXXX        (number without + or spaces)
- *      !vcall 94XXXXXXXXX       (video call)
- *      !reject                  (reject current incoming call)
- *      !hangup                  (terminate active call)
- *      !status                  (show active call state)
+ *  TEXT COMMANDS (send to this bot's number from any account):
+ *    !call <number>        place voice call
+ *    !vcall <number>       place video call
+ *    !gcall <groupJid>     join group voice call
+ *    !gvcall <groupJid>    join group video call
+ *    !reject               reject the pending incoming call
+ *    !hangup               hang up the active call
+ *    !status               show call state
  *
  *  ⚠️  Automating calls can get a number banned. Use a throwaway number.
  * ============================================================================
@@ -51,30 +55,79 @@ const {
 const ARGS = new Set(process.argv.slice(2))
 const USE_PAIRING = ARGS.has('--pairing')
 const WA_NUMBER = process.env.WA_NUMBER || ''
-const AUTO_ANSWER = !ARGS.has('--no-auto-answer')   // answer incoming calls automatically
-const AUDIO_FILE = process.env.CALL_AUDIO || null  // optional: path to audio file to stream
+const AUTO_ANSWER = !ARGS.has('--no-auto-answer')
+const AUDIO_FILE = process.env.CALL_AUDIO || undefined
+const VIDEO_FILE = process.env.CALL_VIDEO || undefined
+const VIDEO_PRESET = process.env.CALL_VIDEO_PRESET || '360p'
 const AUTH_DIR = path.join(__dirname, 'call_demo_auth')
 
-// ─── logger ──────────────────────────────────────────────────────────────────
 const logger = P({ level: process.env.LOG_LEVEL || 'info' })
 
 // ─── runtime state ───────────────────────────────────────────────────────────
-let activeCalls = new Map()   // callId -> call object
-let pendingCalls = new Map()   // callId -> call object (incoming, not yet answered)
+const pendingCalls = new Map()   // callId -> incoming call object (ringing)
+const activeCalls = new Map()    // callId -> { id, from, isGroup, isVideo }
 
-// pretty-print a call event
 function logCall(label, call) {
     const ts = new Date().toISOString()
-    const key = call.callKeyHex ? call.callKeyHex.substring(0, 16) + '...' : 'null'
     logger.info(
         `[${ts}] *** CALL ${label} ***\n` +
-        `  id:       ${call.id}\n` +
-        `  from:     ${call.from || call.chatId}\n` +
-        `  status:   ${call.status}\n` +
-        `  video:    ${call.isVideo ? 'yes' : 'no'}\n` +
-        `  group:    ${call.isGroup ? 'yes' : 'no'}\n` +
-        `  callKey:  ${key}`
+        `  id:     ${call.id}\n` +
+        `  from:   ${call.from || call.chatId}\n` +
+        `  status: ${call.status}\n` +
+        `  video:  ${call.isVideo ? 'yes' : 'no'}\n` +
+        `  group:  ${call.isGroup ? 'yes' : ''}${call.groupJid || ''}`
     )
+}
+
+function watchSession(session, callId) {
+    if (!session) return
+    session.on('rtp', () => process.stdout.write('.'))
+    session.on('closed', () => console.log(`\n[MEDIA] Session closed for ${callId}`))
+    session.on('trackEnd', (info) => console.log(`\n[MEDIA] Track ended: ${JSON.stringify(info || {})}`))
+}
+
+async function waitSession(sock, callId, timeoutMs = 90000) {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+        const ses = sock.getCallMediaSession(callId)
+        if (ses && ses.connected) return ses
+        await new Promise((r) => setTimeout(r, 500))
+    }
+    return null
+}
+
+// ─── answer / join helpers (new one-shot API) ────────────────────────────────
+async function answerIncoming(sock, call) {
+    const from = call.chatId || call.from
+    pendingCalls.delete(call.id)
+    try {
+        if (call.isGroup) {
+            const groupJid = call.groupJid || from
+            console.log(`\n[JOIN GROUP] ${groupJid} video=${!!call.isVideo}`)
+            const session = call.isVideo && VIDEO_FILE
+                ? await sock.joinVideoCall(groupJid, AUDIO_FILE, VIDEO_FILE, { callId: call.id, videoQuality: { preset: VIDEO_PRESET } })
+                : await sock.joinCall(groupJid, AUDIO_FILE, { callId: call.id })
+            activeCalls.set(call.id, { id: call.id, from: groupJid, isGroup: true, isVideo: !!call.isVideo })
+            watchSession(session, call.id)
+            console.log(`✅  Joined group call ${call.id} — streaming ${AUDIO_FILE || '(silence)'}`)
+        } else {
+            console.log(`\n[ANSWER] ${call.id} from=${from} video=${!!call.isVideo}`)
+            if (call.isVideo && VIDEO_FILE) {
+                await sock.answerVideoCall(call.id, from, AUDIO_FILE, VIDEO_FILE, { videoQuality: { preset: VIDEO_PRESET } })
+            } else {
+                await sock.answerCall(call.id, from, AUDIO_FILE)
+            }
+            activeCalls.set(call.id, { id: call.id, from, isGroup: false, isVideo: !!call.isVideo })
+            // acceptCall is deferred to the caller's mute_v2 — wait for the media session
+            const session = await waitSession(sock, call.id)
+            watchSession(session, call.id)
+            console.log(`✅  Call connected (${call.id}) session=${!!session} — streaming ${AUDIO_FILE || '(silence)'}`)
+        }
+    } catch (e) {
+        console.error('[ANSWER ERROR]', e.message)
+        logger.error(e, 'answerIncoming failed')
+        activeCalls.delete(call.id)
+    }
 }
 
 async function start() {
@@ -85,7 +138,7 @@ async function start() {
     const sock = makeWASocket({
         version,
         logger: logger.child({ name: 'sock' }),
-        printQRInTerminal: !USE_PAIRING,   // QR drawn here in terminal
+        printQRInTerminal: !USE_PAIRING,
         auth: {
             creds: state.creds,
             keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -100,14 +153,11 @@ async function start() {
             process.exit(1)
         }
         setTimeout(async () => {
-            let pairingCode = ''
             const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+            let pairingCode = ''
             for (let i = 0; i < 8; i++) pairingCode += chars.charAt(Math.floor(Math.random() * chars.length))
             const code = await sock.requestPairingCode(WA_NUMBER, pairingCode)
-
-            // Format code with a dash for readability (e.g. ABCD-EFGH)
             const formattedCode = code.match(/.{1,4}/g)?.join('-') || code
-
             console.log('\n╔══════════════════════════════╗')
             console.log('║  PAIRING CODE: ' + formattedCode.padEnd(11) + '   ║')
             console.log('╚══════════════════════════════╝\n')
@@ -120,9 +170,7 @@ async function start() {
     // ── connection status ──────────────────────────────────────────────────
     sock.ev.on('connection.update', (u) => {
         const { connection, lastDisconnect, qr } = u
-        if (qr) {
-            console.log('\n✅  Scan the QR code above with WhatsApp to link your account.\n')
-        }
+        if (qr) console.log('\n✅  Scan the QR code above with WhatsApp to link your account.\n')
         if (connection === 'open') {
             const me = sock.authState.creds.me
             console.log('\n╔════════════════════════════════════════╗')
@@ -130,13 +178,15 @@ async function start() {
             console.log(`║  Number: ${(me?.id || '').split(':')[0].padEnd(30)}║`)
             console.log('╠════════════════════════════════════════╣')
             console.log('║  CALL COMMANDS (send to this bot):     ║')
-            console.log('║  !call <number>   — place voice call   ║')
-            console.log('║  !vcall <number>  — place video call   ║')
-            console.log('║  !reject          — reject pending call ║')
-            console.log('║  !hangup          — terminate call      ║')
-            console.log('║  !status          — show call state     ║')
+            console.log('║  !call <number>     — voice call       ║')
+            console.log('║  !vcall <number>    — video call       ║')
+            console.log('║  !gcall <groupJid>  — join group call  ║')
+            console.log('║  !gvcall <groupJid> — join group video ║')
+            console.log('║  !reject            — reject pending   ║')
+            console.log('║  !hangup            — hang up          ║')
+            console.log('║  !status            — show call state  ║')
             console.log('╚════════════════════════════════════════╝\n')
-            console.log('↓  Waiting for events... (call this number from another account)\n')
+            console.log(`↓  audio=${AUDIO_FILE || '(none)'} video=${VIDEO_FILE || '(none)'}\n`)
         }
         if (connection === 'close') {
             const code = new Boom(lastDisconnect?.error)?.output?.statusCode
@@ -152,51 +202,51 @@ async function start() {
     })
 
     // ─────────────────────────────────────────────────────────────────────────
-    //  CALL EVENT HANDLER
+    //  CALL EVENT HANDLER — answer 1:1, join group calls
     // ─────────────────────────────────────────────────────────────────────────
     sock.ev.on('call', async (calls) => {
         for (const call of calls) {
             logCall(call.status.toUpperCase(), call)
 
             if (call.status === 'offer') {
-                // WhatsApp retransmits offer stanzas — answer each call ONCE
                 if (pendingCalls.has(call.id) || activeCalls.has(call.id)) {
                     console.log(`\n[SKIP] Duplicate offer for ${call.id} — already handled\n`)
                     continue
                 }
                 pendingCalls.set(call.id, call)
-
                 if (AUTO_ANSWER) {
-                    console.log(`\n[AUTO-ANSWER] Answering call ${call.id} in 1 s...\n`)
-                    setTimeout(() => answerCall(sock, call), 1000)
+                    console.log(`\n[AUTO-ANSWER] Answering ${call.id} in 1 s...\n`)
+                    setTimeout(() => answerIncoming(sock, call), 1000)
                 } else {
                     console.log(`\n[INCOMING CALL] Use !reject to reject or !status to check\n`)
                 }
+                continue
             }
 
             if (call.status === 'accept') {
                 console.log(`\n✅  Remote side accepted call ${call.id}`)
-                activeCalls.set(call.id, call)
+                continue
             }
 
             if (['terminate', 'reject', 'timeout'].includes(call.status)) {
+                const wasActive = activeCalls.has(call.id)
                 pendingCalls.delete(call.id)
                 activeCalls.delete(call.id)
-                sock.stopCallMedia(call.id)
+                if (wasActive) {
+                    await sock.hangupCall(call.id, call.from || call.chatId).catch(() => {})
+                }
                 console.log(`\n📵  Call ${call.id} ended (${call.status})\n`)
             }
         }
     })
 
     // ─────────────────────────────────────────────────────────────────────────
-    //  TEXT COMMAND HANDLER  (send messages TO THIS BOT from any account)
+    //  TEXT COMMAND HANDLER (send messages TO THIS BOT from any account)
     // ─────────────────────────────────────────────────────────────────────────
     sock.ev.on('messages.upsert', async ({ messages }) => {
         for (const m of messages) {
             if (!m.message || m.key.fromMe) continue
-            const text =
-                m.message.conversation ||
-                m.message.extendedTextMessage?.text || ''
+            const text = m.message.conversation || m.message.extendedTextMessage?.text || ''
             if (!text.startsWith('!')) continue
 
             const [cmd, ...rest] = text.trim().split(/\s+/)
@@ -208,101 +258,67 @@ async function start() {
                 switch (cmd.toLowerCase()) {
                     case '!call':
                     case '!vcall': {
-                        if (!arg) { await reply('Usage: !call <number>  (digits only, no spaces)'); break }
-                        const toJid = arg.includes('@') ? arg : `${arg}@s.whatsapp.net`
-                        const isVideo = cmd === '!vcall'
+                        if (!arg) { await reply(`Usage: ${cmd.toLowerCase()} <number>  (digits only, no spaces)`); break }
+                        const isVideo = cmd.toLowerCase() === '!vcall'
+                        if (isVideo && !VIDEO_FILE) { await reply('⚠️ Set CALL_VIDEO=/path/to/video.mp4 first'); break }
                         await reply(`📞 Placing ${isVideo ? 'video ' : ''}call to ${arg}…`)
-                        const { id } = await sock.offerCall(toJid, isVideo)
-                        activeCalls.set(id, { id, to: toJid, isVideo, status: 'offer' })
-                        console.log(`\n[OUTGOING CALL] callId=${id} to=${toJid}\n`)
-                        await reply(`✅ Call placed. callId: ${id}`)
+                        const res = isVideo
+                            ? await sock.dialVideoCall(arg, AUDIO_FILE, VIDEO_FILE, { videoQuality: { preset: VIDEO_PRESET } })
+                            : await sock.dialCall(arg, AUDIO_FILE)
+                        activeCalls.set(res.offer.id, { id: res.offer.id, from: res.offer.to, isGroup: false, isVideo })
+                        watchSession(res.session, res.offer.id)
+                        console.log(`\n[OUTGOING ${isVideo ? 'VIDEO ' : ''}CALL] callId=${res.offer.id} to=${res.offer.to}\n`)
+                        await reply(`✅ Call connected + streaming. callId: ${res.offer.id}`)
+                        break
+                    }
+                    case '!gcall':
+                    case '!gvcall': {
+                        if (!arg) { await reply(`Usage: ${cmd.toLowerCase()} <groupJid@g.us>`); break }
+                        const isVideo = cmd.toLowerCase() === '!gvcall'
+                        if (isVideo && !VIDEO_FILE) { await reply('⚠️ Set CALL_VIDEO=/path/to/video.mp4 first'); break }
+                        await reply(`👥 Joining group ${isVideo ? 'video ' : ''}call ${arg}…`)
+                        const session = isVideo
+                            ? await sock.joinVideoCall(arg, AUDIO_FILE, VIDEO_FILE, { videoQuality: { preset: VIDEO_PRESET } })
+                            : await sock.joinCall(arg, AUDIO_FILE)
+                        activeCalls.set(session.callId, { id: session.callId, from: arg, isGroup: true, isVideo })
+                        watchSession(session, session.callId)
+                        await reply(`✅ Joined group call. callId: ${session.callId}`)
                         break
                     }
                     case '!reject': {
-                        const [callId, call] = [...pendingCalls.entries()][0] || []
-                        if (!call) { await reply('No pending call to reject'); break }
-                        await sock.rejectCall(call.id, call.chatId || call.from)
-                        pendingCalls.delete(callId)
+                        const pending = pendingCalls.values().next().value
+                        if (!pending) { await reply('No pending call to reject'); break }
+                        await sock.rejectCall(pending.id, pending.chatId || pending.from)
+                        pendingCalls.delete(pending.id)
                         await reply('📵 Call rejected')
                         break
                     }
                     case '!hangup': {
-                        const [callId, call] = [...activeCalls.entries()][0] || []
-                        if (!call) { await reply('No active call to hang up'); break }
-                        await sock.terminateCall(call.id, call.chatId || call.from)
-                        activeCalls.delete(callId)
-                        pendingCalls.delete(callId)
+                        const current = activeCalls.values().next().value
+                        if (!current) { await reply('No active call to hang up'); break }
+                        await sock.hangupCall(current.id, current.isGroup ? `${current.id}@call` : current.from)
+                        activeCalls.delete(current.id)
+                        pendingCalls.delete(current.id)
                         await reply('📵 Hung up')
                         break
                     }
                     case '!status': {
-                        const pending = [...pendingCalls.values()].map(c => `⏳ PENDING  ${c.id.substring(0, 12)} from=${c.from || c.chatId}`).join('\n') || '(none)'
-                        const active = [...activeCalls.values()].map(c => `✅ ACTIVE   ${c.id.substring(0, 12)}`).join('\n') || '(none)'
+                        const pending = [...pendingCalls.values()].map(c => `⏳ PENDING  ${c.id.substring(0, 12)} from=${c.from || c.chatId} video=${!!c.isVideo}`).join('\n') || '(none)'
+                        const active = [...activeCalls.values()].map(c => `✅ ACTIVE   ${c.id.substring(0, 12)} group=${c.isGroup} video=${c.isVideo}`).join('\n') || '(none)'
                         await reply(`📊 Call Status\nPending:\n${pending}\nActive:\n${active}`)
                         break
                     }
                     default:
                         break
                 }
-            } catch (e) {
-                logger.error(e, 'command error')
-                await reply('⚠️ ' + (e.message || 'error'))
+            } catch (err) {
+                logger.error(err, 'command error')
+                await reply('⚠️ ' + (err.message || 'error'))
             }
         }
     })
 
     return sock
-}
-
-// ─── answer helper ────────────────────────────────────────────────────────────
-async function answerCall(sock, call) {
-    try {
-        console.log(`\n[ACCEPT] Arming accept for ${call.id} (real clients send it after the caller's first mute_v2)`)
-        const res = await sock.acceptCall(call.id, call.chatId || call.from)
-
-        console.log(`✅  acceptCall armed (deferred to caller's mute_v2; preaccept already sent on offer)`)
-        console.log(`   callKey (hex): ${res.callKeyHex || 'null'}`)
-        console.log(`   isVideo:       ${res.isVideo}`)
-
-        pendingCalls.delete(call.id)
-        activeCalls.set(call.id, { ...call, callKey: res.callKey })
-
-        // Attempt to connect ICE media transport
-        console.log(`\n[ICE] Connecting media transport (8 s timeout)…`)
-        try {
-            const session = await sock.connectCall(
-                call.id,
-                call.chatId || call.from,
-                AUDIO_FILE || undefined,   // stream audio file if set
-                { relayTimeoutMs: 30000 }
-            )
-            console.log(`✅  Relay DataChannel connected — media session open`)
-
-            session.on('rtp', ({ from }) => {
-                process.stdout.write('.')  // show incoming RTP without log spam
-            })
-            session.on('closed', () => {
-                console.log(`\n[MEDIA] Session closed for ${call.id}`)
-                activeCalls.delete(call.id)
-            })
-
-            if (AUDIO_FILE) {
-                session.streamAudio(AUDIO_FILE)
-                console.log(`▶️  Streaming: ${AUDIO_FILE}`)
-            } else {
-                console.log(`ℹ️  No CALL_AUDIO set — call connected but no audio streamed.`)
-                console.log(`   Set CALL_AUDIO=/path/to/file.mp3 to stream audio.`)
-            }
-        } catch (iceErr) {
-            console.log(`\n⚠️  media connect failed (${iceErr.message})`)
-            console.log(res.callKeyHex
-                ? `   Signaling (accept/preaccept) DID work — callKey was decrypted.`
-                : `   ⚠️  callKey is MISSING — check the [MOD] decryptCallKey logs above.`)
-        }
-    } catch (e) {
-        console.error('[ACCEPT ERROR]', e.message)
-        logger.error(e, 'answerCall failed')
-    }
 }
 
 // ─── entry point ─────────────────────────────────────────────────────────────

@@ -155,7 +155,12 @@ import makeWASocket from '@alexainc/baileys-mod'
     - [Thumbnail in Media Messages](#thumbnail-in-media-messages)
     - [Downloading Media Messages](#downloading-media-messages)
     - [Re-upload Media Message to Whatsapp](#re-upload-media-message-to-whatsapp)
-- [Reject Call](#reject-call)
+- [Calls (Voice & Video)](#calls-voice--video)
+    - [Placing a Call](#placing-a-call)
+    - [Handling Incoming Calls](#handling-incoming-calls)
+    - [Joining a Group Call Manually](#joining-a-group-call-manually)
+    - [Media Sessions](#media-sessions)
+    - [Complete Example](#complete-example)
 - [Send States in Chat](#send-states-in-chat)
     - [Reading Messages](#reading-messages)
     - [Update Presence](#update-presence)
@@ -2198,6 +2203,106 @@ session.streamAudio('/path/to/next-song.wav')
 session.streamVideo('/path/to/clip.mp4', { preset: '720p' })
 session.stopVideo()
 ```
+
+
+### Complete example
+
+A standalone script that logs in with a QR code, auto-answers incoming voice/video calls, joins group calls, places a demo call shortly after connecting (set `DEMO_CALL_NUMBER`), and hangs up cleanly. The same flow with chat commands (`!call`, `!vcall`, `!gcall`, `!hangup`, …) lives in [`examples/call-demo.js`](examples/call-demo.js).
+
+```ts
+import makeWASocket, {
+    useMultiFileAuthState,
+    fetchLatestBaileysVersion,
+    makeCacheableSignalKeyStore,
+    DisconnectReason
+} from '@alexainc/baileys-mod'
+import P from 'pino'
+
+const AUDIO_FILE = process.env.CALL_AUDIO || '/path/to/song.wav'
+const VIDEO_FILE = process.env.CALL_VIDEO || '/path/to/clip.mp4' // needed for video calls
+const VIDEO_PRESET = process.env.CALL_VIDEO_PRESET || '360p'
+const DEMO_CALL_NUMBER = process.env.DEMO_CALL_NUMBER || ''     // e.g. '94700000000'
+
+const logger = P({ level: 'silent' })
+const { state, saveCreds } = await useMultiFileAuthState('auth_info')
+const { version } = await fetchLatestBaileysVersion()
+
+const hazu = makeWASocket({
+    version,
+    logger,
+    printQRInTerminal: true,   // scan with WhatsApp -> Linked devices
+    auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, logger)
+    }
+})
+
+hazu.ev.on('creds.update', saveCreds)
+
+hazu.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+    if (connection === 'open') {
+        console.log('Connected:', hazu.authState.creds.me?.id)
+
+        // demo: place a voice call 15s after login (optional)
+        if (DEMO_CALL_NUMBER) {
+            setTimeout(async () => {
+                const { offer } = await hazu.dialCall(DEMO_CALL_NUMBER, AUDIO_FILE)
+                console.log('Demo call placed:', offer.id)
+                // hang up after 45 seconds
+                setTimeout(() => hazu.hangupCall(offer.id, offer.to), 45_000)
+            }, 15_000)
+        }
+    }
+    if (connection === 'close') {
+        const code = lastDisconnect?.error?.output?.statusCode
+        if (code === DisconnectReason.loggedOut) process.exit(1)
+    }
+})
+
+// incoming calls: answer 1:1, join group calls, clean up on remote end
+hazu.ev.on('call', async (calls) => {
+    for (const call of calls) {
+        if (call.status === 'offer') {
+            try {
+                if (call.isGroup) {
+                    const session = call.isVideo
+                        ? await hazu.joinVideoCall(call.groupJid, AUDIO_FILE, VIDEO_FILE, {
+                            callId: call.id, videoQuality: { preset: VIDEO_PRESET }
+                        })
+                        : await hazu.joinCall(call.groupJid, AUDIO_FILE, { callId: call.id })
+                    console.log('Joined group call:', session.callId)
+                } else if (call.isVideo) {
+                    await hazu.answerVideoCall(call.id, call.from, AUDIO_FILE, VIDEO_FILE, {
+                        videoQuality: { preset: VIDEO_PRESET }
+                    })
+                    console.log('Answered video call:', call.id)
+                } else {
+                    await hazu.answerCall(call.id, call.from, AUDIO_FILE)
+                    console.log('Answered voice call:', call.id)
+                }
+            } catch (err) {
+                console.error('Answer failed:', err)
+                await hazu.rejectCall(call.id, call.from).catch(() => {})
+            }
+        } else if (['terminate', 'reject', 'timeout'].includes(call.status)) {
+            await hazu.hangupCall(call.id, call.from).catch(() => {})
+            console.log('Call ended:', call.id, call.status)
+        }
+    }
+})
+```
+
+Run it with:
+
+```sh
+CALL_MLOWENC=/path/to/mlowenc \
+CALL_AUDIO=/path/to/song.wav \
+CALL_VIDEO=/path/to/clip.mp4 \
+DEMO_CALL_NUMBER=94700000000 \
+node your-app.js
+```
+
+Then call the bot's number from another phone — it answers automatically and streams your media files. From there you can place your own calls with `dialCall` / `dialVideoCall`, join group calls with `joinCall` / `joinVideoCall`, and end any call with `hangupCall`.
 
 
 ## Send States in Chat
