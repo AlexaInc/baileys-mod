@@ -13,7 +13,7 @@ sendMod.makeMessagesSocket = (config) => {
     ev.flush = () => {}
     const ws = new EventEmitter()
     const logger = config.logger || { info() {}, debug() {}, warn() {}, error() {}, trace() {} }
-    const suki = {
+    const hazu = {
         ev, ws, logger,
         authState: {
             creds: {
@@ -58,7 +58,7 @@ sendMod.makeMessagesSocket = (config) => {
             decryptMessage: async ({ jid, type, ciphertext }) => ciphertext, // echo "plaintext"
         },
     }
-    return suki
+    return hazu
 }
 
 const { makeMessagesRecvSocket } = require('/home/user/baileys-mod/lib/Socket/messages-recv.js')
