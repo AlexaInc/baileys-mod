@@ -58,6 +58,8 @@ async function run() {
     // wire round-trip: what the client actually receives
     const wire = WAProto.Message.decode(WAProto.Message.encode({ interactiveMessage: im }).finish())
     assert.strictEqual(wire.interactiveMessage.header.hasMediaAttachment, true, 'wire hasMediaAttachment true')
+    assert.strictEqual(im.nativeFlowMessage.messageVersion, 1, 'nativeFlow messageVersion set (WA Web placeholder otherwise)')
+    assert.strictEqual(wire.interactiveMessage.nativeFlowMessage.messageVersion, 1, 'wire messageVersion 1')
     assert.ok(wire.interactiveMessage.header.imageMessage, 'wire header image present')
 
     // 2. video header media flagged the same way
@@ -89,7 +91,16 @@ async function run() {
     const bad = [{ name: 'single_select', buttonParamsJson: '{bad json' }]
     assert.strictEqual(normalizeInteractiveButtons(bad)[0].buttonParamsJson, '{bad json', 'malformed JSON untouched')
 
-    console.log('interactive-message (iOS header/rows): 5/5 passed')
+    // 6. carousel: messageVersion on carousel + card native flows (Web placeholder otherwise)
+    m = await generateWAMessageContent(
+        { text: 'carousel intro', cards: [{ image: IMG, body: 'card body', footer: 'card footer', buttons: [{ name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: 'Open', url: 'https://example.com/' }) }] }] },
+        options
+    )
+    assert.strictEqual(m.interactiveMessage.carouselMessage.messageVersion, 1, 'carousel messageVersion 1')
+    assert.strictEqual(m.interactiveMessage.carouselMessage.cards[0].nativeFlowMessage.messageVersion, 1, 'card nativeFlow messageVersion 1')
+    assert.strictEqual(m.interactiveMessage.carouselMessage.cards[0].header.hasMediaAttachment, true, 'card header flagged')
+
+    console.log('interactive-message (iOS header/rows + Web messageVersion): 6/6 passed')
 }
 
 run().then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error(e); process.exit(1) })
