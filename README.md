@@ -2302,6 +2302,8 @@ DEMO_CALL_NUMBER=94700000000 \
 node your-app.js
 ```
 
+No media files handy? The repo bundles generated, non-copyrighted 30-second test media (`examples/assets/test-audio-30s.wav` and `examples/assets/test-video-30s.mp4`), and the interactive tester uses them by default: `npm run test:call:real` (menu: dial voice/video, wait for incoming calls, join group/group-video calls, hang up).
+
 Then call the bot's number from another phone — it answers automatically and streams your media files. From there you can place your own calls with `dialCall` / `dialVideoCall`, join group calls with `joinCall` / `joinVideoCall`, and end any call with `hangupCall`.
 
 

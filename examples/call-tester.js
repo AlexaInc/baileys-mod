@@ -22,8 +22,10 @@
  *    CALL_MLOWENC=/path/to/mlowenc node examples/call-tester.js
  *
  *  ENV:
- *    CALL_AUDIO=/path/to/song.wav        audio file streamed into calls
- *    CALL_VIDEO=/path/to/clip.mp4        video file streamed on video calls
+ *    CALL_AUDIO=/path/to/song.wav        audio streamed into calls
+ *                                         (default: bundled examples/assets/test-audio-30s.wav)
+ *    CALL_VIDEO=/path/to/clip.mp4        video streamed on video calls
+ *                                         (default: bundled examples/assets/test-video-30s.mp4)
  *    CALL_VIDEO_PRESET=360p              144p|240p|360p|480p|720p|1080p
  *    CALL_MLOWENC=/path/to/mlowenc       MLow encoder binary (recommended)
  *    CALL_TEST_AUTH_DIR=./auth           WA auth dir (default: examples/call_tester_auth)
@@ -57,8 +59,9 @@ const {
 
 // ─── config ──────────────────────────────────────────────────────────────────
 const AUTH_DIR = process.env.CALL_TEST_AUTH_DIR || path.join(__dirname, 'call_tester_auth')
-const AUDIO_FILE = process.env.CALL_AUDIO || undefined
-const VIDEO_FILE = process.env.CALL_VIDEO || undefined
+// bundled, generated (non-copyrighted) 30s test media — used unless overridden
+const AUDIO_FILE = process.env.CALL_AUDIO || path.join(__dirname, 'assets', 'test-audio-30s.wav')
+const VIDEO_FILE = process.env.CALL_VIDEO || path.join(__dirname, 'assets', 'test-video-30s.mp4')
 const VIDEO_PRESET = process.env.CALL_VIDEO_PRESET || '360p'
 const DEFAULT_NUMBER = process.env.CALL_TEST_NUMBER || ''
 const DEFAULT_GROUP = process.env.GROUP_JID || ''
@@ -196,7 +199,7 @@ async function handleIncoming(call) {
 async function doDial(video) {
     const number = (await ask(`Enter number (or full JID) for ${video ? 'VIDEO' : 'VOICE'} call${DEFAULT_NUMBER ? ` [${DEFAULT_NUMBER}]` : ''}: `)) || DEFAULT_NUMBER
     if (!number) { say('[tester] cancelled'); return }
-    if (video && !VIDEO_FILE) { say('[tester] CALL_VIDEO is not set — set CALL_VIDEO=/path/to/clip.mp4 for video calls'); return }
+    if (video && !fs.existsSync(VIDEO_FILE)) { say(`[tester] video file not found: ${VIDEO_FILE} (set CALL_VIDEO)`); return }
     busy = true
     try {
         say(`[tester] dialling ${number} video=${!!video} ...`)
@@ -217,7 +220,7 @@ async function doDial(video) {
 async function doJoinGroup(video) {
     const gjid = (await ask(`Enter group JID${DEFAULT_GROUP ? ` [${DEFAULT_GROUP}]` : ''}: `)) || DEFAULT_GROUP
     if (!gjid) { say('[tester] cancelled'); return }
-    if (video && !VIDEO_FILE) { say('[tester] CALL_VIDEO is not set — set CALL_VIDEO=/path/to/clip.mp4 for group video calls'); return }
+    if (video && !fs.existsSync(VIDEO_FILE)) { say(`[tester] video file not found: ${VIDEO_FILE} (set CALL_VIDEO)`); return }
     busy = true
     try {
         say(`[tester] joining group call ${gjid} video=${!!video} ...`)
@@ -317,7 +320,7 @@ async function start() {
         if (connection === 'open') {
             const me = sock.authState?.creds?.me || {}
             say(`[tester] LOGIN OK id=${me.id || ''} lid=${me.lid || ''}`)
-            say(`[tester] audio=${AUDIO_FILE || '(none — silence)'} video=${VIDEO_FILE || '(none)'} preset=${VIDEO_PRESET}`)
+            say(`[tester] audio=${AUDIO_FILE} video=${VIDEO_FILE} preset=${VIDEO_PRESET}`)
             menuLoop().catch((e) => sayErr(`[tester] menu loop crashed: ${e?.stack || e?.message || e}`))
         }
         if (connection === 'close') {
