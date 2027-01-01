@@ -2135,6 +2135,8 @@ await hazu.dialCall('94700000000', {
 })
 ```
 
+For music playback prefer the named audio quality presets (`audioQuality: { preset: '...' }`, or `CALL_AUDIO_PRESET=<name>` for a whole bot): `speech` (default, SILK-WB 16 kHz mono 16k), `speech-hd` (32k), `music` (CELT-WB 16 kHz mono 24k), `music-plus` (32k), `music-stereo` (CELT-FB 48 kHz stereo 64k), `music-hd` (CELT-FB 48 kHz mono 64k, live-verified clear), `music-hd-96` (96k mono), `music-max` (CELT-FB 48 kHz stereo 96k), `music-max-128` (128k stereo, experimental). The `music*` presets force the CELT-escape path (standard Opus inside MLow-profile packets), which is far clearer for songs. Full details: [CALLS.md](CALLS.md) → "Audio quality presets".
+
 ### Handling incoming calls
 
 Incoming calls arrive on the `call` event. Each entry carries `id` (the call id), `from`/`chatId` (the caller), `status` (`'offer'` when ringing), `isVideo`, and for group calls `isGroup` + `groupJid`. Answer 1:1 calls, join group calls, and clean up when the remote side ends the call:
