@@ -160,6 +160,7 @@ import makeWASocket from '@alexainc/baileys-mod'
     - [Handling Incoming Calls](#handling-incoming-calls)
     - [Joining a Group Call Manually](#joining-a-group-call-manually)
     - [Media Sessions](#media-sessions)
+    - [Multiple Simultaneous Calls](#multiple-simultaneous-calls)
     - [Complete Example](#complete-example)
 - [Send States in Chat](#send-states-in-chat)
     - [Reading Messages](#reading-messages)
@@ -2203,6 +2204,31 @@ session.streamAudio('/path/to/next-song.wav')
 session.streamVideo('/path/to/clip.mp4', { preset: '720p' })
 session.stopVideo()
 ```
+
+
+### Multiple simultaneous calls
+
+Multiple calls can stream **at the same time** (NTGCalls/pytgcalls-style). Every call gets its own `WACallMediaSession` — own relay transport (DTLS/DataChannel), own `mlowenc` encoder process, own ffmpeg audio/video pipelines — keyed by `callId` in an internal session map. Dialing, answering, joining a group call, or hanging up one call never disturbs the others:
+
+```ts
+// two outgoing calls at once, different media per callee
+const a = await hazu.dialCall('94...A', '/path/to/song-a.wav')
+const b = await hazu.dialCall('94...B', '/path/to/song-b.wav')
+
+b.session.streamAudio('/path/to/other.wav')   // switch B's source independently
+
+// hang up only A — B keeps streaming untouched
+await hazu.hangupCall(a.offer.id, a.offer.to)
+```
+
+Notes:
+
+- Any live session is reachable anytime via `hazu.getCallMediaSession(callId)`; stop an individual call with `hazu.stopCallMedia(callId)` (media only) or `hazu.hangupCall(callId, callFrom)` (media + `<terminate>`).
+- A second incoming call while you're busy (call waiting) is answered the same way — `answerCall` / `answerVideoCall` each create their own session. Mixing types works too: 1:1 voice + 1:1 video + group join concurrently.
+- `dialCall` / `dialVideoCall` defer the real media until the callee accepts (sending content frames during ringing leaves the phone silent) — this applies per call, automatically.
+- **Resources:** each call = 1× `mlowenc` + 1× ffmpeg (audio), plus 1× ffmpeg per video stream. Many concurrent audio calls are cheap; concurrent HD **video** calls are bounded by local encode throughput (CPU), not by the protocol.
+- **Live-verified (2027-01-01):** two simultaneous 1:1 voice calls with *different* audio per phone; hanging up the first call left the second streaming uninterrupted.
+- The interactive tester (`npm run test:call:real`) tracks a single call for simplicity — use the API directly for multi-call bots.
 
 
 ### Complete example

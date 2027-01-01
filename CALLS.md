@@ -191,6 +191,18 @@ session.streamMedia(input, { audio: {...}, video: { preset: '480p' } })
 session.close()             // leave the call / tear down transport
 ```
 
+## Multiple simultaneous calls
+
+The session layer is multi-call by construction (NTGCalls-style): `callMediaSessions` is a `Map` keyed by `callId`, and every `WACallMediaSession` owns its UDP socket, DTLS/DataChannel transport, persistent `mlowenc` process, and ffmpeg audio/video pipelines. Nothing media-related is a module-level singleton, so N calls stream concurrently and independently:
+
+- `dialCall` / `dialVideoCall` per target, `answerCall` / `answerVideoCall` per incoming call (incl. call-waiting), `joinCall` / `joinVideoCall` for groups — all can be live at once, mixed freely.
+- `getCallMediaSession(callId)` / `stopCallMedia(callId)` / `hangupCall(callId, from)` operate per call; hanging one up leaves the rest untouched.
+- `dialCall` defers real media until the callee's `<accept>` (connect runs on the generated-silence source meanwhile). Pre-accept content streaming is received by the relay (clean RRs!) but the phone stays silent — live-verified 2027-01-01.
+- Sender E2E keys derive from `selfParticipantId` (device form) for both caller and answerer; the `<lid>:0` caller form was A/B-tested and produces phone silence.
+- Cost model: per call 1× mlowenc + 1× ffmpeg audio (+1× ffmpeg per video stream). Audio multi-call is cheap; multi-video is encode-CPU-bound.
+- Live-verified 2027-01-01: two simultaneous outgoing 1:1 voice calls (different audio per phone, both accepted, ~35s concurrent), then one hung up while the other kept streaming (packet counters: A frozen, B still climbing).
+
+
 ## Example: music bot
 
 A complete, runnable group music bot with a per-group queue is in
