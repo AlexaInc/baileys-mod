@@ -2069,13 +2069,136 @@ hazu.ev.on('messages.upsert', async ({ [m] }) => {
 await hazu.updateMediaMessage(msg)
 ```
 
-## Reject Call
+## Calls (Voice & Video)
 
-- You can obtain `callId` and `callFrom` from `call` event
+This fork ships a **complete calling stack**: call signaling (offer / preaccept / accept / terminate), the relay media transport (DTLS + E2E-encrypted SRTP over WhatsApp's call relays), **MLow/Opus audio**, **H.264 video**, and **group calls** (voice chats) with per-participant rekeying.
+
+> [!IMPORTANT]
+> **Requirements**
+> - `ffmpeg` — used to decode/stream your media files. A system `ffmpeg` is preferred; if none is found, the `ffmpeg-static` package in `node_modules` is used automatically.
+> - MLow encoder binary (`mlowenc`, from `edgardmessias/opus_mlow`) — modern WhatsApp clients negotiate MLow audio. Point the env var below at your build:
+>   ```sh
+>   CALL_MLOWENC=/path/to/mlowenc node your-app.js
+>   ```
+>   Without it, calls still work over the standard Opus path.
+
+### Calling API at a glance
+
+| Function | Description |
+| --- | --- |
+| `hazu.dialCall(numberOrJid, audioInput, opts?)` | Place a **voice** call and stream audio |
+| `hazu.dialVideoCall(numberOrJid, audioInput, videoInput, opts?)` | Place a **video** call and stream audio + video |
+| `hazu.answerCall(callId, callFrom, audioInput, opts?)` | Answer an incoming 1:1 **voice** call |
+| `hazu.answerVideoCall(callId, callFrom, audioInput, videoInput, opts?)` | Answer an incoming 1:1 **video** call |
+| `hazu.joinCall(groupJid, audioInput, opts?)` | Join an active **group** call (voice chat) |
+| `hazu.joinVideoCall(groupJid, audioInput, videoInput, opts?)` | Join an active **group video** call |
+| `hazu.hangupCall(callId, callFrom?, reason?)` | Hang up any call: stops local media, then sends `<terminate>` |
+| `hazu.rejectCall(callId, callFrom)` | Decline an incoming call (ringing only) |
+
+Lower-level primitives are also exported: `offerCall`, `preacceptCall`, `acceptCall`, `terminateCall`, `connectCall`, `joinGroupCall`, `getCallMediaSession`, `stopCallMedia`, `getCallInfo`, `getActiveGroupCalls`.
+
+`dialCall` / `dialVideoCall` accept a **bare phone number** (`'94700000000'`), a full JID (`'94700000000@s.whatsapp.net'`), or an `@lid` JID, and resolve to `{ offer: { id, to }, session }` where `session` is the live `WACallMediaSession`. Keep the session to switch sources mid-call with `session.streamAudio(...)` / `session.streamVideo(...)` / `session.stopVideo()`, or end everything with `hazu.hangupCall(offer.id, offer.to)`.
+
+### Placing a call
+
+```ts
+// voice call — streams an audio file to the callee
+const { offer, session } = await hazu.dialCall('94700000000', '/path/to/song.wav')
+console.log('calling...', offer.id)
+
+// ...when done:
+await hazu.hangupCall(offer.id, offer.to)
+
+// video call — audio file + video file
+const video = await hazu.dialVideoCall(
+    '94700000000',
+    '/path/to/song.wav',
+    '/path/to/clip.mp4',
+    { videoQuality: { preset: '360p' } } // 144p | 240p | 360p | 480p | 720p | 1080p
+)
+await hazu.hangupCall(video.offer.id, video.offer.to)
+```
+
+Media inputs can be a plain file path, or an object:
+
+```ts
+await hazu.dialCall('94700000000', {
+    audio: '/path/to/song.wav',
+    audioQuality: { bitrate: '64k' },
+})
+```
+
+### Handling incoming calls
+
+Incoming calls arrive on the `call` event. Each entry carries `id` (the call id), `from`/`chatId` (the caller), `status` (`'offer'` when ringing), `isVideo`, and for group calls `isGroup` + `groupJid`. Answer 1:1 calls, join group calls, and clean up when the remote side ends the call:
+
+```ts
+let currentCallId: string | null = null
+
+hazu.ev.on('call', async (calls) => {
+    for (const call of calls) {
+        // remote hung up / rejected / timed out -> clean up our side
+        if (currentCallId === call.id && ['terminate', 'reject', 'timeout'].includes(call.status)) {
+            await hazu.hangupCall(call.id, call.from).catch(() => {})
+            currentCallId = null
+            continue
+        }
+
+        if (call.status !== 'offer') continue
+
+        try {
+            if (call.isGroup) {
+                // someone started a group call — join it (video if it's a video call)
+                const session = call.isVideo
+                    ? await hazu.joinVideoCall(call.groupJid, '/path/to/song.wav', '/path/to/clip.mp4', { callId: call.id })
+                    : await hazu.joinCall(call.groupJid, '/path/to/song.wav', { callId: call.id })
+                currentCallId = session.callId
+            } else if (call.isVideo) {
+                await hazu.answerVideoCall(call.id, call.from, '/path/to/song.wav', '/path/to/clip.mp4')
+                currentCallId = call.id
+            } else {
+                await hazu.answerCall(call.id, call.from, '/path/to/song.wav')
+                currentCallId = call.id
+            }
+        } catch (err) {
+            console.error('failed to answer call', err)
+            await hazu.rejectCall(call.id, call.from).catch(() => {})
+        }
+    }
+})
+```
+
+> [!NOTE]
+> `answerCall` / `answerVideoCall` defer the real `<accept>` until the caller's first `<mute_v2>` by default — that's when real clients release it, and accepting earlier gets the call torn down. Pass `{ deferToMuteV2: false }` to accept immediately, and `{ muteTimeoutMs }` / `{ relayTimeoutMs }` to tune the safety timeouts.
+
+Declining a call that you don't want to answer:
 
 ```ts
 await hazu.rejectCall(callId, callFrom)
 ```
+
+### Joining a group call manually
+
+If you already know a group is in a call (e.g. from `hazu.ev.on('call')` offers, `hazu.getCallInfo(groupJid)` or `hazu.getActiveGroupCalls()`), join directly:
+
+```ts
+const session = await hazu.joinCall('1203634...@g.us', '/path/to/song.wav')
+// or, for a group video call:
+const videoSession = await hazu.joinVideoCall('1203634...@g.us', '/path/to/song.wav', '/path/to/clip.mp4')
+
+await hazu.hangupCall(session.callId) // callFrom is optional for group calls
+```
+
+### Media sessions
+
+All of the functions above return / expose a `WACallMediaSession` (`hazu.getCallMediaSession(callId)`). It emits `connected`, `rtp` (inbound packets), `trackEnd` (a streamed file finished) and `closed`. You can swap what is being streamed mid-call without dropping the call:
+
+```ts
+session.streamAudio('/path/to/next-song.wav')
+session.streamVideo('/path/to/clip.mp4', { preset: '720p' })
+session.stopVideo()
+```
+
 
 ## Send States in Chat
 
