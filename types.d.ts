@@ -749,6 +749,8 @@ export interface CallQueueSnapshot {
     length: number
 }
 
+export function parseM3UPlaylist(text: string, base?: string): CallTrack[]
+
 export class WACallMediaSession extends EventEmitter {
     callId: string
     callKey: Buffer | null
@@ -808,6 +810,15 @@ export class WACallMediaSession extends EventEmitter {
     pause(): boolean
     /** Resume a paused track from the kept position (input-seek). */
     resume(): boolean
+    /** Seek the current track to an absolute position (seconds). */
+    seek(positionSec: number): boolean
+    /** Seek backward by N seconds (default 10) from the current position. */
+    seekBack(seconds?: number): boolean
+    /** Seek forward by N seconds (default 10) from the current position. */
+    seekForward(seconds?: number): boolean
+    /** Play an M3U/M3U8 playlist (local path or http(s) URL): appends all
+     *  entries to the queue. HLS (#EXT-X-) playlists play as one stream. */
+    appendM3U(source: string, opts?: { title?: string }): Promise<CallQueueSnapshot>
     /** Skip the current track; plays the next queued one (or silence). */
     skip(): boolean
     /** Drop all upcoming tracks (current keeps playing). */

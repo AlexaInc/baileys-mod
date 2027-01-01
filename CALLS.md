@@ -200,6 +200,8 @@ session.close()             // leave the call / tear down transport
 - `pause()` swaps the source to generated silence and remembers the played offset (`positionSec`); `resume()` re-opens the file with ffmpeg input-seek (`-ss offset`) — pipe/URL sources that can't seek restart from the beginning.
 - `skip()` cuts the current track immediately (queued frames dropped) and plays the next; `clearQueue()` drops upcoming only; `stopQueue()` halts to silence. `getQueue()` returns `{paused, current (+positionSec), upcoming, length}`; `trackStart`/`queueUpdate` events fire on changes.
 - Manual `streamAudio()`/`stopAudio()` exit queue mode (legacy behavior preserved). Paired per-track `video` starts/stops with its track.
+- `seek(sec)` / `seekBack(sec=10)` / `seekForward(sec=10)` re-open the source with ffmpeg input-seek at the new offset (while paused, only the resume offset moves); seeking past the end advances the queue naturally.
+- M3U: `append('file.m3u')` enqueues a whole local playlist (sync parse, `#EXTINF` titles, relative resolution); `appendM3U(urlOrPath)` is the async form for http(s) URLs. Playlists containing `#EXT-X-` (HLS) are treated as a single stream input, not a track list. Parser exported as `parseM3UPlaylist(text, base?)`.
 
 ## Multiple simultaneous calls
 

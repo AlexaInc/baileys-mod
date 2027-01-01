@@ -141,7 +141,88 @@ async function run() {
     assert.ok(kinds.includes('trackStart') && kinds.includes('queueUpdate'))
     console.log('  ok 14: trackStart/queueUpdate events')
 
-    console.log('call-queue: 14/14 passed')
+    // 15. seek / seekBack / seekForward (absolute + relative, _fpp=1 @60ms)
+    ses.stopQueue()
+    ses.append('seek.wav')
+    ses._trackFramesDequeued = 200 // 12.0s
+    assert.strictEqual(ses.seekBack(5), true)
+    assert.ok(Math.abs(ses._testSrcOpts.seekSec - 7) < 1e-9, 'seekBack 12-5=7')
+    assert.ok(Math.abs(ses.getQueue().current.positionSec - 7) < 1e-9)
+    assert.strictEqual(ses.seekForward(3), true)
+    assert.ok(Math.abs(ses._testSrcOpts.seekSec - 10) < 1e-9, 'seekForward 7+3=10')
+    assert.strictEqual(ses.seek(0), true)
+    assert.ok(Math.abs(ses._testSrcOpts.seekSec) < 1e-9)
+    // seek while paused only moves the resume offset
+    ses._trackFramesDequeued = 100 // 6s
+    ses.pause()
+    assert.strictEqual(ses.seek(2), true)
+    assert.strictEqual(ses.getQueue().paused, true)
+    assert.ok(Math.abs(ses.getQueue().current.positionSec - 2) < 1e-9)
+    ses.resume()
+    assert.ok(Math.abs(ses._testSrcOpts.seekSec - 2) < 1e-9, 'resume after paused-seek -> 2s')
+    ses.stopQueue()
+    assert.strictEqual(ses.seek(5), false, 'seek with nothing playing')
+    assert.strictEqual(ses.seekBack(), false)
+    console.log('  ok 15: seek/seekBack/seekForward')
+
+    // 16. parseM3UPlaylist: titles, relative/absolute/URL resolution, comments
+    const { parseM3UPlaylist } = require('../lib/Utils/call-media')
+    const list = '#EXTM3U\r\n#EXTINF:-1,First Song\r\nsub/one.wav\r\n#EXTINF:42,Second\r\nhttps://example.com/two.mp3\r\n# a comment\r\n/abs/three.wav\r\n'
+    const parsed = parseM3UPlaylist(list, '/music/pl')
+    assert.strictEqual(parsed.length, 3)
+    assert.strictEqual(parsed[0].audio, '/music/pl/sub/one.wav')
+    assert.strictEqual(parsed[0].title, 'First Song')
+    assert.strictEqual(parsed[1].audio, 'https://example.com/two.mp3')
+    assert.strictEqual(parsed[1].title, 'Second')
+    assert.strictEqual(parsed[2].audio, '/abs/three.wav')
+    assert.strictEqual(parsed[2].title, undefined)
+    const parsedUrl = parseM3UPlaylist(list, 'https://x.test/pl/list.m3u')
+    assert.strictEqual(parsedUrl[0].audio, 'https://x.test/pl/sub/one.wav')
+    console.log('  ok 16: parseM3UPlaylist')
+
+    // 17. append(local .m3u file) enqueues whole playlist with titles
+    const fs = require('fs'), os = require('os'), path = require('path')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm3u-test-'))
+    const m3uPath = path.join(dir, 'list.m3u')
+    fs.writeFileSync(m3uPath, '#EXTM3U\n#EXTINF:-1,Alpha\none.wav\n#EXTINF:-1,Beta\nsub/two.wav\nthree.wav\n')
+    ses.stopQueue()
+    const snap17 = ses.append(m3uPath)
+    assert.strictEqual(snap17.current.audio, path.join(dir, 'one.wav'))
+    assert.strictEqual(snap17.current.title, 'Alpha')
+    assert.strictEqual(snap17.length, 2)
+    assert.strictEqual(snap17.upcoming[0].audio, path.join(dir, 'sub', 'two.wav'))
+    assert.strictEqual(snap17.upcoming[0].title, 'Beta')
+    console.log('  ok 17: append(local m3u)')
+
+    // 18. HLS .m3u8 -> single stream track (not a track list)
+    const hlsPath = path.join(dir, 'live.m3u8')
+    fs.writeFileSync(hlsPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\nseg1.ts\nseg2.ts\n')
+    ses.stopQueue()
+    const snap18 = ses.append(hlsPath)
+    assert.strictEqual(snap18.current.audio, hlsPath)
+    assert.strictEqual(snap18.length, 0)
+    console.log('  ok 18: HLS m3u8 as single stream')
+
+    // 19. appendM3U(http url) resolves entries against the playlist URL
+    const http = require('http')
+    const server = http.createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/x-mpegURL')
+        res.end('#EXTM3U\n#EXTINF:-1,Remote One\nr1.wav\nhttps://cdn.example.com/r2.wav\n')
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    try {
+        ses.stopQueue()
+        const port = server.address().port
+        const snap19 = await ses.appendM3U(`http://127.0.0.1:${port}/pl/list.m3u`)
+        assert.strictEqual(snap19.current.audio, `http://127.0.0.1:${port}/pl/r1.wav`)
+        assert.strictEqual(snap19.current.title, 'Remote One')
+        assert.strictEqual(snap19.upcoming[0].audio, 'https://cdn.example.com/r2.wav')
+    } finally {
+        server.close()
+    }
+    console.log('  ok 19: appendM3U(url)')
+
+    console.log('call-queue: 19/19 passed')
     process.exit(process.exitCode || 0)
 }
 

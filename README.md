@@ -2218,6 +2218,8 @@ session.enqueue('/path/to/song3.wav')                    // alias of append
 
 session.pause()       // silence out, position kept
 session.resume()      // input-seek back to the paused position
+session.seek(45)      // jump to 0:45
+session.seekBack(10)  // -10s (seekForward(10) too)
 session.skip()        // next track (silence when the queue is empty)
 session.clearQueue()  // drop upcoming tracks (current keeps playing)
 session.stopQueue()   // stop everything, send silence
@@ -2228,6 +2230,8 @@ console.log(session.getQueue())
 session.on('trackStart', ({ track }) => console.log('now playing', track.title))
 session.on('queueUpdate', (snapshot) => { /* persist queue state */ })
 ```
+
+Playlists: `append()` accepts a local `.m3u`/`.m3u8` file (whole list enqueued, `#EXTINF` titles kept, relative paths resolved), and `await session.appendM3U('https://example.com/list.m3u')` does the same for remote playlists. HLS playlists (`#EXT-X-…`) play as a single stream instead.
 
 Tracks advance automatically when the current one finishes (all decoded frames sent). A track may carry a paired `video` source too — it starts/stops with the track, and audio EOF drives advancement. Calling `streamAudio()` manually exits queue mode (legacy one-shot behavior).
 
