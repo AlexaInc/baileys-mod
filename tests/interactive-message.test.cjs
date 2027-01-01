@@ -1,0 +1,95 @@
+/**
+ * Verifies legacy interactiveButtons generation for strict clients (iOS):
+ * header media must set hasMediaAttachment (iOS drops the whole message
+ * otherwise) and single_select rows are normalized (header/description
+ * default ''). Regression: alexa-v3 .menu was invisible on iPhone while
+ * rendering on Android.
+ * Run: node tests/interactive-message.test.cjs
+ */
+'use strict'
+const assert = require('assert')
+const { generateWAMessageContent, normalizeInteractiveButtons } = require('../lib/Utils/messages')
+const WAProto = require('../WAProto').proto
+
+const silentLogger = { info() {}, warn() {}, debug() {}, trace() {}, error() {}, level: 'silent', child() { return silentLogger } }
+const options = {
+    logger: silentLogger,
+    upload: async () => ({ mediaUrl: 'https://mmg.whatsapp.net/test', directPath: '/testdirect' }),
+    jid: '12345@s.whatsapp.net',
+    userJid: '12345:1@s.whatsapp.net',
+}
+const IMG = Buffer.alloc(2048, 9)
+const buttons = () => ([
+    {
+        name: 'single_select',
+        buttonParamsJson: JSON.stringify({
+            title: 'Select a menu to open',
+            sections: [{
+                title: 'select a Menu',
+                rows: [
+                    { title: 'Main', id: '.menu_util' },
+                    { header: ' ', title: 'Owners', id: '.menu_owner', description: 'owner cmds' },
+                ],
+            }],
+        }),
+    },
+    { name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: 'Open Web Panel', url: 'https://example.com/' }) },
+])
+
+async function run() {
+    const b = buttons()
+    // 1. image + caption + footer + buttons (the .menu shape)
+    let m = await generateWAMessageContent(
+        { image: IMG, caption: 'MENU TEXT', footer: 'Powered by HANSAKA', interactiveButtons: b },
+        options
+    )
+    let im = m.interactiveMessage
+    assert.ok(im, 'interactiveMessage present')
+    assert.strictEqual(im.header.hasMediaAttachment, true, 'image header must set hasMediaAttachment (iOS strictness)')
+    assert.ok(im.header.imageMessage, 'header carries imageMessage')
+    assert.strictEqual(im.body.text, 'MENU TEXT')
+    assert.strictEqual(im.footer.text, 'Powered by HANSAKA')
+    const rows = JSON.parse(im.nativeFlowMessage.buttons[0].buttonParamsJson).sections[0].rows
+    assert.strictEqual(rows[0].header, '', 'missing row header normalized to empty string')
+    assert.strictEqual(rows[0].description, '', 'missing row description normalized to empty string')
+    assert.strictEqual(rows[1].header, ' ', 'existing row header preserved')
+    assert.strictEqual(rows[1].description, 'owner cmds', 'existing row description preserved')
+    assert.strictEqual(im.nativeFlowMessage.buttons[1].buttonParamsJson, b[1].buttonParamsJson, 'cta_url params untouched')
+    // wire round-trip: what the client actually receives
+    const wire = WAProto.Message.decode(WAProto.Message.encode({ interactiveMessage: im }).finish())
+    assert.strictEqual(wire.interactiveMessage.header.hasMediaAttachment, true, 'wire hasMediaAttachment true')
+    assert.ok(wire.interactiveMessage.header.imageMessage, 'wire header image present')
+
+    // 2. video header media flagged the same way
+    m = await generateWAMessageContent(
+        { video: Buffer.alloc(4096, 3), caption: 'MENU TEXT', interactiveButtons: buttons() },
+        options
+    )
+    assert.ok(m.interactiveMessage.header.videoMessage, 'header carries videoMessage')
+    assert.strictEqual(m.interactiveMessage.header.hasMediaAttachment, true)
+
+    // 3. explicit hasMediaAttachment:false still wins over derivation
+    m = await generateWAMessageContent(
+        { image: IMG, caption: 'MENU TEXT', hasMediaAttachment: false, interactiveButtons: buttons() },
+        options
+    )
+    assert.strictEqual(m.interactiveMessage.header.hasMediaAttachment, false, 'explicit user flag wins')
+
+    // 4. title + image: media copied into header and flagged
+    m = await generateWAMessageContent(
+        { image: IMG, title: 'TITLE', caption: 'MENU TEXT', interactiveButtons: buttons() },
+        options
+    )
+    assert.strictEqual(m.interactiveMessage.header.title, 'TITLE')
+    assert.ok(m.interactiveMessage.header.imageMessage, 'title branch carries image')
+    assert.strictEqual(m.interactiveMessage.header.hasMediaAttachment, true)
+
+    // 5. normalize helper passthroughs
+    assert.strictEqual(normalizeInteractiveButtons('nope'), 'nope', 'non-array passthrough')
+    const bad = [{ name: 'single_select', buttonParamsJson: '{bad json' }]
+    assert.strictEqual(normalizeInteractiveButtons(bad)[0].buttonParamsJson, '{bad json', 'malformed JSON untouched')
+
+    console.log('interactive-message (iOS header/rows): 5/5 passed')
+}
+
+run().then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error(e); process.exit(1) })
