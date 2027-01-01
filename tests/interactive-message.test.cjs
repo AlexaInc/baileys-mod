@@ -8,7 +8,7 @@
  */
 'use strict'
 const assert = require('assert')
-const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList, planSingleSelectPerDevice, planQrUrlExtras } = require('../lib/Utils/messages')
+const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList, planSingleSelectPerDevice, planQrUrlExtras, planQrCombos } = require('../lib/Utils/messages')
 const { mirrorListResponseAsSingleSelect } = require('../lib/Utils/decode-wa-message')
 const WAProto = require('../WAProto').proto
 
@@ -152,6 +152,17 @@ async function run() {
     assert.strictEqual(planQrUrlExtras({ interactiveButtons: [urlBtn('Panel', 'https://example.com')] }), null, 'qrplan: URL only -> null')
     assert.strictEqual(planQrUrlExtras({ interactiveButtons: [qrBtn('Main', '.menu_util'), { name: 'single_select', buttonParamsJson: '{}' }, urlBtn('Panel', 'https://example.com')] }), null, 'qrplan: single_select present -> null (SS flow owns it)')
     assert.strictEqual(planQrUrlExtras({ text: 'hi' }), null, 'qrplan: no interactiveButtons -> null')
+    const ssComboBtn = (rows) => ({ name: 'single_select', buttonParamsJson: JSON.stringify({ title: 'Select menu', sections: [{ title: 'Menu', rows }] }) })
+    const ssRows = [{ title: 'Main', id: '.menu_util' }, { title: 'Owners', id: '.menu_owner' }]
+    const triplePlan = planQrCombos({ interactiveButtons: [ssComboBtn(ssRows), qrBtn('Main', '.menu_util'), urlBtn('Panel', 'https://example.com')] })
+    assert.ok(triplePlan, 'combo: SS+QR+URL -> plan')
+    assert.strictEqual(triplePlan.kind, 'triple', 'combo: triple kind')
+    assert.strictEqual(triplePlan.sections[0].rows.length, 2, 'combo: SS rows carried')
+    assert.strictEqual(planQrCombos({ interactiveButtons: [ssComboBtn(ssRows), qrBtn('Main', '.menu_util')] })?.kind, 'qr_ss', 'combo: SS+QR -> qr_ss')
+    assert.strictEqual(planQrCombos({ interactiveButtons: [ssComboBtn(ssRows), urlBtn('Panel', 'https://example.com')] }), null, 'combo: SS+URL -> null (SS flow owns it)')
+    assert.strictEqual(planQrCombos({ interactiveButtons: [qrBtn('Main', '.menu_util'), urlBtn('Panel', 'https://example.com')] }), null, 'combo: QR+URL -> null (QR extras flow owns it)')
+    assert.strictEqual(planQrCombos({ interactiveButtons: [ssComboBtn(ssRows)] }), null, 'combo: SS only -> null')
+    assert.strictEqual(planQrCombos({ interactiveButtons: [ssComboBtn(ssRows), qrBtn('Main', '.menu_util'), { name: 'cta_call', buttonParamsJson: '{}' }] }), null, 'combo: other button type -> null')
     // generated list payload is clean single-content
     m = await generateWAMessageContent(listContent, { ...options, getUrlInfo: async () => undefined })
     assert.deepStrictEqual(Object.keys(m), ['listMessage'], 'translated list generates clean listMessage only')
