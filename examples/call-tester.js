@@ -43,9 +43,9 @@
  *      on PATH. Without it the audio source is silent.
  *    - mlowenc binary: modern WhatsApp clients negotiate MLow audio; without
  *      the encoder NO audio RTP flows, the relay closes the media leg right
- *      after accept and the call times out with no sound. Build it from
- *      github.com/edgardmessias/opus_mlow (shim: stdin s16le -> mlow frames)
- *      and set CALL_MLOWENC=/path/to/mlowenc. Bypass with CALL_TEST_ALLOW_NO_MLOW=1.
+ *      after accept and the call times out with no sound. A prebuilt binary
+ *      is BUNDLED at tools/mlowenc/bin/ (auto-detected — nothing to install);
+ *      override with CALL_MLOWENC=/path/to/mlowenc. Bypass with CALL_TEST_ALLOW_NO_MLOW=1.
  *
  *  ⚠️  Real calls are placed from your number. Use a throwaway/test account.
  * ============================================================================
@@ -359,19 +359,22 @@ function preflight() {
     if (ff) say(`[preflight] ffmpeg OK (${ff})`)
     else { problems++; sayErr('[preflight] ERROR: no ffmpeg found. Run `npm install` (ffmpeg-static is a dependency) or install ffmpeg on PATH.') }
 
-    // mlowenc — required for MLow-negotiating peers (all modern WA clients)
-    const mlowBin = process.env.CALL_MLOWENC || 'mlowenc'
-    const mlowPathOk = fs.existsSync(mlowBin)
-    const mlowSpawnOk = !mlowPathOk && !spawnSync(mlowBin, [], { encoding: 'utf8' }).error
-    if (mlowPathOk || mlowSpawnOk) {
-        say(`[preflight] mlowenc OK (${mlowBin})`)
+    // mlowenc — required for MLow-negotiating peers (all modern WA clients).
+    // Resolution mirrors lib/Utils/call-media.js: env → bundled → PATH.
+    const bundledBin = path.join(__dirname, '..', 'tools', 'mlowenc', 'bin', process.platform === 'win32' ? 'mlowenc.exe' : 'mlowenc')
+    let mlowDesc = null
+    if (process.env.CALL_MLOWENC && fs.existsSync(process.env.CALL_MLOWENC)) mlowDesc = `${process.env.CALL_MLOWENC} (CALL_MLOWENC)`
+    else if (fs.existsSync(bundledBin)) mlowDesc = `${bundledBin} (bundled)`
+    else if (!spawnSync('mlowenc', [], { encoding: 'utf8' }).error) mlowDesc = 'mlowenc (PATH)'
+    if (mlowDesc) {
+        say(`[preflight] mlowenc OK (${mlowDesc})`)
     } else if (process.env.CALL_TEST_ALLOW_NO_MLOW === '1') {
         sayErr('[preflight] WARNING: mlowenc NOT found — MLow calls will carry NO audio (only proceed if your peer does not negotiate MLow).')
     } else {
         problems++
-        sayErr('[preflight] ERROR: mlowenc encoder not found (looked for: ' + mlowBin + ').')
-        sayErr('[preflight] Build it from https://github.com/edgardmessias/opus_mlow and run with CALL_MLOWENC=/path/to/mlowenc')
-        sayErr('[preflight] (or set CALL_TEST_ALLOW_NO_MLOW=1 to continue anyway — signaling-only test).')
+        sayErr('[preflight] ERROR: mlowenc encoder not found (env, bundled tools/mlowenc/bin, and PATH all missed).')
+        sayErr('[preflight] The repo bundles prebuilt binaries — if they are missing, re-clone/pull. Or rebuild: cd tools/mlowenc && ./build.sh (build.ps1 on Windows).')
+        sayErr('[preflight] Or set CALL_TEST_ALLOW_NO_MLOW=1 to continue anyway — signaling-only test.')
     }
 
     if (problems) {
