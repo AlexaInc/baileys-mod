@@ -8,7 +8,7 @@
  */
 'use strict'
 const assert = require('assert')
-const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList } = require('../lib/Utils/messages')
+const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList, planSingleSelectPerDevice } = require('../lib/Utils/messages')
 const { mirrorListResponseAsSingleSelect } = require('../lib/Utils/decode-wa-message')
 const WAProto = require('../WAProto').proto
 
@@ -131,6 +131,16 @@ async function run() {
     assert.strictEqual(translateSingleSelectToList({ interactiveButtons: [{ name: 'cta_url', buttonParamsJson: '{}' }] }), null, 'no single_select -> no translation')
     const alias = splitSingleSelectInteractive({ caption: 'MENU TEXT', interactiveButtons: buttons() })
     assert.ok(alias && alias.listContent && alias.restContent === null, 'split alias returns single listContent, no rest split')
+    // per-device plan (current send path): rest keeps CTA buttons as buttons
+    const plan = planSingleSelectPerDevice({ image: IMG, caption: 'MENU TEXT', footer: 'Powered by HANSAKA', interactiveButtons: buttons() })
+    assert.ok(plan, 'per-device plan applies')
+    assert.strictEqual(plan.restContent.interactiveButtons.length, 1, 'plan rest keeps only cta_url as a real button')
+    assert.strictEqual(plan.restContent.interactiveButtons[0].name, 'cta_url', 'plan rest button is cta_url')
+    assert.strictEqual(plan.restContent.caption, 'MENU TEXT', 'plan rest keeps caption')
+    assert.strictEqual(plan.buttonText, 'Select a menu to open', 'plan Send2 buttonText')
+    assert.strictEqual(plan.sections[0].rows[0].rowId, '.menu_util', 'plan Send2 rows carried over')
+    assert.strictEqual(planSingleSelectPerDevice({ text: 'hi' }), null, 'plan: no interactiveButtons -> null')
+    assert.strictEqual(planSingleSelectPerDevice({ interactiveButtons: [{ name: 'cta_url', buttonParamsJson: '{}' }] }), null, 'plan: no single_select -> null')
     // generated list payload is clean single-content
     m = await generateWAMessageContent(listContent, { ...options, getUrlInfo: async () => undefined })
     assert.deepStrictEqual(Object.keys(m), ['listMessage'], 'translated list generates clean listMessage only')
