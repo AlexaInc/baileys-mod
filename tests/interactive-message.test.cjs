@@ -8,7 +8,7 @@
  */
 'use strict'
 const assert = require('assert')
-const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive } = require('../lib/Utils/messages')
+const { generateWAMessageContent, normalizeInteractiveButtons, splitSingleSelectInteractive, translateSingleSelectToList } = require('../lib/Utils/messages')
 const { mirrorListResponseAsSingleSelect } = require('../lib/Utils/decode-wa-message')
 const WAProto = require('../WAProto').proto
 
@@ -115,25 +115,27 @@ async function run() {
     assert.strictEqual(wireList.listMessage.description, '*T4* pick below.', 'list description carries text')
     assert.strictEqual(Number(wireList.listMessage.listType), WAProto.Message.ListMessage.ListType.SINGLE_SELECT, 'listType SINGLE_SELECT on wire')
 
-    // 8. single_select split translation (bot payload unchanged):
-    // rest keeps image/caption/footer + cta buttons; selection becomes a
-    // clean list payload; tap mirror restores paramsJson.id for bot handlers.
-    const { splitSingleSelectInteractive: splitSs } = require('../lib/Utils/messages')
-    const mirrorTap = mirrorListResponseAsSingleSelect
-    const split = splitSs({ image: IMG, caption: 'MENU TEXT', footer: 'Powered by HANSAKA', interactiveButtons: buttons() })
-    assert.ok(split, 'split applies to single_select payload')
-    assert.strictEqual(split.restContent.interactiveButtons.length, 1, 'rest keeps only the cta_url button')
-    assert.strictEqual(split.restContent.interactiveButtons[0].name, 'cta_url', 'rest button is cta_url')
-    assert.strictEqual(split.restContent.caption, 'MENU TEXT', 'rest keeps caption')
-    assert.strictEqual(split.listContent.buttonText, 'Select a menu to open', 'list buttonText = single_select title')
-    assert.strictEqual(split.listContent.sections[0].rows.length, 2, 'list rows carried over')
-    assert.strictEqual(split.listContent.sections[0].rows[0].rowId, '.menu_util', 'row id mapped to rowId')
-    assert.strictEqual(split.listContent.sections[0].rows[1].description, 'owner cmds', 'row description carried over')
-    assert.strictEqual(splitSs({ text: 'hi' }), null, 'no interactiveButtons -> no split')
-    assert.strictEqual(splitSs({ interactiveButtons: [{ name: 'cta_url', buttonParamsJson: '{}' }] }), null, 'no single_select -> no split')
+    // 8. single_select -> single listMessage translation (bot payload unchanged):
+    // body (caption + CTA link lines), footer, buttonText and rows carried over;
+    // generated payload is a clean listMessage; tap mirror restores paramsJson.id.
+    const listContent = translateSingleSelectToList({ image: IMG, caption: 'MENU TEXT', footer: 'Powered by HANSAKA', interactiveButtons: buttons() })
+    assert.ok(listContent, 'translation applies to single_select payload')
+    assert.strictEqual(listContent.buttonText, 'Select a menu to open', 'list buttonText = single_select title')
+    assert.strictEqual(listContent.footer, 'Powered by HANSAKA', 'footer carried over')
+    assert.ok(listContent.text.includes('MENU TEXT'), 'caption carried into list description')
+    assert.ok(listContent.text.includes('Open Web Panel: https://example.com/'), 'cta_url button appended as link line')
+    assert.strictEqual(listContent.sections[0].rows.length, 2, 'list rows carried over')
+    assert.strictEqual(listContent.sections[0].rows[0].rowId, '.menu_util', 'row id mapped to rowId')
+    assert.strictEqual(listContent.sections[0].rows[1].description, 'owner cmds', 'row description carried over')
+    assert.strictEqual(translateSingleSelectToList({ text: 'hi' }), null, 'no interactiveButtons -> no translation')
+    assert.strictEqual(translateSingleSelectToList({ interactiveButtons: [{ name: 'cta_url', buttonParamsJson: '{}' }] }), null, 'no single_select -> no translation')
+    const alias = splitSingleSelectInteractive({ caption: 'MENU TEXT', interactiveButtons: buttons() })
+    assert.ok(alias && alias.listContent && alias.restContent === null, 'split alias returns single listContent, no rest split')
     // generated list payload is clean single-content
-    m = await generateWAMessageContent(split.listContent, { ...options, getUrlInfo: async () => undefined })
+    m = await generateWAMessageContent(listContent, { ...options, getUrlInfo: async () => undefined })
     assert.deepStrictEqual(Object.keys(m), ['listMessage'], 'translated list generates clean listMessage only')
+    assert.ok(m.listMessage.description.includes('Open Web Panel: https://example.com/'), 'wire description carries CTA link')
+    const mirrorTap = mirrorListResponseAsSingleSelect
     // tap mirror: listResponseMessage -> interactiveResponseMessage paramsJson.id (bot extraction)
     const tapMsg = { listResponseMessage: { title: 'Main', singleSelectReply: { selectedRowId: '.menu_util' } } }
     mirrorTap(tapMsg)
@@ -144,7 +146,7 @@ async function run() {
     mirrorTap(wrapped)
     assert.strictEqual(JSON.parse(wrapped.ephemeralMessage.message.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson).id, '.menu_owner', 'mirror works inside wrappers')
 
-    console.log('interactive-message (iOS header/rows + Web messageVersion + clean list + single_select split/mirror): 8/8 passed')
+    console.log('interactive-message (iOS header/rows + Web messageVersion + clean list + single_select list translation/mirror): 8/8 passed')
 }
 
 run().then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error(e); process.exit(1) })
