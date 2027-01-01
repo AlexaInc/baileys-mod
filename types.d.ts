@@ -748,6 +748,7 @@ export class WACallMediaSession extends EventEmitter {
     connect(timeoutMs?: number): Promise<{ ip: string; port: number }>
 
     streamAudio(input: string, quality?: Partial<AudioQuality>): this
+    sendVideoFrame(au: Buffer, durationMs?: number): number
     streamVideo(input: string, quality?: Partial<VideoQuality>): this
     streamMedia(
         input: string,

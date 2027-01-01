@@ -300,6 +300,31 @@ const srtpSalt = callKdf(callKey, CALL_KDF_LABELS.SRTP_SALT, 14)
 ## Requirements
 
 - `ffmpeg` on `PATH` (for `streamAudio`/`streamVideo`/`connectCall`).
+- Native MLow encoder (optional, only for MLow-profile peers): set
+  `CALL_MLOWENC=/path/to/mlowenc` or put `mlowenc` on `PATH`.
+- `CALL_CAPTURE_DIR=/path/to/dir` enables JSONL wire-frame capture (off by default).
+- Relay legs without web ICE credentials (caller-ack / per-leg blocks:
+  193-byte tokens, no `auth_token`, te2 `:3478`) use the **native DTLS
+  transport** — bare DTLS to the relay's `:3480` web port (falling back to
+  the te2 port), SCTP + pre-negotiated DataChannel, WA allocate inside the
+  channel; libwebrtc's local ICE handshake is satisfied by a loopback
+  forwarder. Set `CALL_TURN_CREDS_FILE=/path/to/turn-creds.json`
+  (`{urls, username, credential}`, TCP urls) or
+  `CALL_TURN_SERVER="url1,url2|user|pass"` to tunnel that DTLS through
+  TURN-over-TCP when direct UDP egress is unavailable. Live-verified
+  2027-01-01: outgoing 1:1 call answered, relay allocate SUCCESS on
+  `57.144.221.54:3480`, E2E-SRTP audio both ways.
+- MLow send-path invariants (live-verified 2027-01-01, callee-confirmed
+  clear audio): speech RTP headers are **X=1, 16-byte** profile-stub shape
+  (X=0 shifts the peer's payload parse by 4 bytes → PLC skips); the native
+  MLow encoder is **persistent for the whole session** (never restarted per
+  source — predictive state must stay continuous) and encoded-but-unsent
+  frames are **never discarded** on source switches (silence is generated
+  with `-re` so the queue cannot run ahead).
+
+For the full protocol reverse-engineering notes (WABinary, Signal callKey,
+`<call>` stanza grammar, group epoch/rekey, WARP/E2E-SRTP, PT-97 H.264 framing),
+see [`CALLS-RE.md`](CALLS-RE.md).
 
 ## Custom qualities (pytgcalls style)
 
@@ -323,8 +348,11 @@ await sock.joinGroupCall(groupJid, 'song.mp3',
   { audioQuality: { bitrate: '64k' }, videoInput: 'clip.mp4', videoQuality: { preset: '360p' } })
 ```
 
-Audio and video are separate RTP streams (Opus PT 111 / VP8 PT 96) with
-independent SSRCs, so you can start/stop each independently.
+Audio and video are separate RTP streams (Opus PT 120 / H.264 PT 97, 90 kHz
+video clock with the 0xdebe video extension and RFC 6184 FU-A fragmentation) with
+independent SSRCs, send ROCs and sequence spaces, so you can start/stop each
+independently. `connectCall` and `joinGroupCall` accept `videoInput`,
+`videoQuality`, `{ audio, video }` and `{ audio: false }`.
 
 ## ⚠️ Note
 

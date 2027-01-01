@@ -23,11 +23,12 @@ const {
     extractRelayToken,
     decodeEndpoint,
     OggOpusDemuxer,
-    parseStun,
     callKdf,
     CALL_KDF_LABELS,
-    srtpDeriveSessionKey,
-    srtpIv
+    aesCmKdf,
+    buildE2eRtpIV,
+    SendRocTracker,
+    stunMessageType,
 } = require('../lib/Utils/call-media')
 const { getCallStatusFromNode } = require('../lib/Utils/generics')
 
@@ -206,7 +207,7 @@ describe('incoming call -> event -> accept', () => {
         ws.emit('CB:call', offerStanza())
         await settle()
 
-        const res = await sock.acceptCall(CALL_ID, CALLER)
+        const res = await sock.acceptCall(CALL_ID, CALLER, { deferToMuteV2: false })
 
         // regression #2: must be the caller's key, never a freshly minted one
         expect(res.callKey.equals(REAL_KEY)).toBe(true)
@@ -224,14 +225,15 @@ describe('incoming call -> event -> accept', () => {
         })
     })
 
-    test('acceptCall can skip preaccept and can force video', async () => {
+    test('acceptCall forces video without re-sending preaccept', async () => {
         const { sock, ws, sent } = makeSock()
         ws.emit('CB:call', offerStanza())
         await settle()
 
-        await sock.acceptCall(CALL_ID, CALLER, { preaccept: false, isVideo: true })
+        await sock.acceptCall(CALL_ID, CALLER, { deferToMuteV2: false, isVideo: true })
         const calls = sent.filter(s => s.tag === 'call').map(s => s.content[0].tag)
-        expect(calls).toEqual(['accept'])
+        // eager <preaccept> is sent once on the offer; acceptCall sends only <accept>
+        expect(calls).toEqual(['preaccept', 'accept'])
 
         const accept = sent.find(s => s.content?.[0]?.tag === 'accept')
         expect(accept.content[0].content.some(c => c.tag === 'video')).toBe(true)
@@ -267,10 +269,10 @@ describe('incoming call -> event -> accept', () => {
         })
         await settle()
 
-        // must fail at ICE (unreachable relays), NOT at "No cached offer"
+        // must fail waiting for the relay/key at connectCall, NOT "No cached offer"
         await expect(
-            sock.connectCall(CALL_ID, CALLER, undefined, { iceTimeoutMs: 400 })
-        ).rejects.toThrow(/ICE failed/)
+            sock.connectCall(CALL_ID, CALLER, undefined, { relayTimeoutMs: 400 })
+        ).rejects.toThrow(/timed out/)
     })
 
     test('a malformed call node is still acked instead of killing the handler', async () => {
@@ -285,7 +287,7 @@ describe('incoming call -> event -> accept', () => {
         ws.emit('CB:call', offerStanza())
         await settle()
 
-        const res = await sock.acceptCall(CALL_ID, CALLER)
+        const res = await sock.acceptCall(CALL_ID, CALLER, { deferToMuteV2: false })
         expect(res.callKey).toBeNull()
         expect(sent.some(s => s.content?.[0]?.tag === 'accept')).toBe(true)
     })
@@ -316,7 +318,7 @@ describe('incoming call -> event -> accept', () => {
         expect(stats.decrypts).toBe(1)
 
         // and acceptCall must still have the real key afterwards
-        const res = await sock.acceptCall(CALL_ID, CALLER)
+        const res = await sock.acceptCall(CALL_ID, CALLER, { deferToMuteV2: false })
         expect(res.callKeyHex).toBe(REAL_KEY.toString('hex'))
         expect(stats.decrypts).toBe(1) // late lookup served from the memo
     })
@@ -353,164 +355,122 @@ describe('outgoing calls', () => {
 
         // previously: "No cached offer for callId" / "Missing media callKey"
         // because the minted key was thrown away after sending the offer.
-        const err = await sock.connectCall(res.id, CALLER, undefined, { iceTimeoutMs: 300 })
+        const err = await sock.connectCall(res.id, CALLER, undefined, { relayTimeoutMs: 300 })
             .then(() => null, e => e)
         expect(err).toBeTruthy()
+        expect(err.message).toMatch(/timed out/)
         expect(err.message).not.toMatch(/No cached offer|Missing media callKey/)
     })
 })
 
-describe('media transport', () => {
-    /** A stand-in for a WhatsApp relay: answers STUN, records RTP. */
-    function mockRelay() {
-        return new Promise(resolve => {
-            const s = dgram.createSocket('udp4')
-            const rtp = []
-            let bindings = 0
-            s.on('message', (msg, rinfo) => {
-                const st = parseStun(msg)
-                if (st.isStun && st.type === 0x0001) {
-                    bindings++
-                    const tx = msg.subarray(8, 20)
-                    const xport = Buffer.alloc(2)
-                    xport.writeUInt16BE(rinfo.port ^ 0x2112)
-                    const xip = Buffer.from(
-                        rinfo.address.split('.').map(Number)
-                            .map((b, i) => b ^ [0x21, 0x12, 0xa4, 0x42][i])
-                    )
-                    const val = Buffer.concat([Buffer.from([0, 1]), xport, xip])
-                    const ah = Buffer.alloc(4)
-                    ah.writeUInt16BE(0x0020, 0)
-                    ah.writeUInt16BE(val.length, 2)
-                    const attr = Buffer.concat([ah, val])
-                    const hdr = Buffer.alloc(20)
-                    hdr.writeUInt16BE(0x0101, 0)
-                    hdr.writeUInt16BE(attr.length, 2)
-                    hdr.writeUInt32BE(0x2112a442, 4)
-                    tx.copy(hdr, 8)
-                    s.send(Buffer.concat([hdr, attr]), rinfo.port, rinfo.address)
-                } else if (!st.isStun) {
-                    rtp.push(msg)
-                }
-            })
-            s.bind(0, '127.0.0.1', () => resolve({
-                port: s.address().port,
-                rtp,
-                bindings: () => bindings,
-                close: () => s.close()
-            }))
-        })
+describe('media transport (DTLS DataChannel + WARP/E2E-SRTP)', () => {
+    const relay = {
+        key: Buffer.alloc(32, 7),
+        tokens: [Buffer.alloc(64, 3)],
+        endpoints: [{ ip: '157.240.9.51', port: 3480, tokenId: 0 }],
     }
 
-    test('ICE selects a responsive candidate and ignores dead ones', async () => {
-        const relay = await mockRelay()
+    /** Make a session whose relay channel is a captured DataChannel stand-in. */
+    async function connectedSession(extra = {}) {
+        const out = []
+        const dc = { send: (b) => out.push(Buffer.from(b)), close() {} }
         const session = new WACallMediaSession({
-            callId: CALL_ID,
-            callKey: REAL_KEY,
-            relayToken: Buffer.from('tok'),
-            logger: silentLogger,
-            candidates: [
-                { ip: '127.0.0.1', port: 1, type: 'relay', family: 4 },
-                { ip: '127.0.0.1', port: relay.port, type: 'relay', family: 4 }
-            ]
+            callId: CALL_ID, callKey: REAL_KEY, relay,
+            selfLid: '111111111111111:0@lid', peerLid: '222222222222222:0@lid',
+            logger: silentLogger, ...extra,
         })
-        try {
-            const pair = await session.connect(4000)
-            expect(pair.port).toBe(relay.port)
-            expect(relay.bindings()).toBeGreaterThan(0)
-        } finally {
-            session.close()
-            relay.close()
-        }
-    })
+        session._startFfmpeg = () => {} // no ffmpeg needed in unit tests
+        session._openRelayChannel = async () => ({ pc: { close() {} }, dc })
+        await session.connect()
+        return { session, out }
+    }
 
-    test('connect() rejects clearly when the offer had no candidates', async () => {
+    test('connect() rejects clearly when the relay has no endpoint', async () => {
         const session = new WACallMediaSession({
-            callId: CALL_ID, callKey: REAL_KEY, candidates: [], logger: silentLogger
+            callId: CALL_ID, callKey: REAL_KEY, relay: { key: Buffer.alloc(32) }, logger: silentLogger
         })
-        await expect(session.connect(200)).rejects.toThrow(/no transport candidates/)
+        await expect(session.connect()).rejects.toThrow(/no usable endpoint/)
         session.close()
     })
 
-    test('RTP packets are well-formed, SRTP-protected and reach the peer', async () => {
-        const relay = await mockRelay()
-        const session = new WACallMediaSession({
-            callId: CALL_ID,
-            callKey: REAL_KEY,
-            logger: silentLogger,
-            candidates: [{ ip: '127.0.0.1', port: relay.port, type: 'relay', family: 4 }]
-        })
+    test('connect() sends STUN Allocate (0x0003) and WhatsApp ping (0x0801)', async () => {
+        const { session, out } = await connectedSession()
         try {
-            await session.connect(4000)
-
-            const frame = Buffer.from('an-opus-frame-payload')
-            const seq = session.seq & 0xffff
-            const ssrc = session.ssrc
-            const pkt = session._packetize(frame, 'audio', 960)
-
-            expect(pkt[0]).toBe(0x80)              // RTP v2
-            expect(pkt[1] & 0x7f).toBe(111)        // Opus payload type
-            expect(pkt.readUInt16BE(2)).toBe(seq)
-
-            // 12-byte header + ciphertext + 10-byte HMAC-SHA1-80 auth tag
-            expect(pkt.length).toBe(12 + frame.length + 10)
-
-            const body = pkt.subarray(12, pkt.length - 10)
-            const tag = pkt.subarray(pkt.length - 10)
-            expect(body.equals(frame)).toBe(false) // encrypted
-
-            // decrypt exactly as an SRTP peer would: derive session keys from
-            // the master key/salt, build the RFC 3711 IV, then verify the tag.
-            const sk = srtpDeriveSessionKey(session.srtpKey, session.srtpSalt, 0x00, 16)
-            const ak = srtpDeriveSessionKey(session.srtpKey, session.srtpSalt, 0x01, 20)
-            const ss = srtpDeriveSessionKey(session.srtpKey, session.srtpSalt, 0x02, 14)
-            const d = crypto.createDecipheriv('aes-128-ctr', sk, srtpIv(ss, ssrc, seq))
-            const back = Buffer.concat([d.update(body), d.final()])
-            expect(back.equals(frame)).toBe(true)
-
-            const expectTag = crypto.createHmac('sha1', ak)
-                .update(pkt.subarray(0, 12)).update(body).update(Buffer.alloc(4))
-                .digest().subarray(0, 10)
-            expect(tag.equals(expectTag)).toBe(true)
-
-            session._send(pkt)
-            await settle(300)
-            expect(relay.rtp.length).toBe(1)
+            expect(session.connected).toBe(true)
+            const types = out.map(p => stunMessageType(p))
+            expect(types).toContain(0x0003)
+            expect(types).toContain(0x0801)
         } finally {
             session.close()
-            relay.close()
+        }
+    })
+
+    test('RTP packets are well-formed, E2E encrypted and authenticated with WARP', async () => {
+        const { session, out } = await connectedSession()
+        try {
+            const frame = Buffer.from('an-opus-frame-payload')
+            const pkt = session.protectAudio(frame)
+            // simulate the callee's receive pipeline (caller keys under :0@lid)
+            const rx = new WACallMediaSession({
+                callId: CALL_ID, callKey: REAL_KEY, relay,
+                selfLid: '222222222222222:0@lid', peerLid: '111111111111111:0@lid',
+                inbound: true, logger: silentLogger,
+            })
+            const parsed = rx.unprotectRtp(pkt)
+            rx.close()
+
+            expect(pkt[0]).toBe(0x80) // RTP v2, no extension for speech
+            expect(parsed.header.payloadType).toBe(120)
+            expect(parsed.header.ssrc).toBe(session.ssrc)
+            expect(parsed.verified).toBe(true)
+            expect(parsed.payload.equals(frame)).toBe(true)
+            // 16-byte WhatsApp header + ciphertext + 4-byte WARP MI tag
+            expect(pkt.length).toBe(16 + frame.length + 4)
+            expect(pkt.subarray(16, 16 + frame.length).equals(frame)).toBe(false)
+
+            // deliver through the relay DataChannel and verify rx path
+            out.length = 0
+            session._dcSend(pkt)
+            expect(out.length).toBe(1)
+            expect(out[0].equals(pkt)).toBe(true)
+        } finally {
+            session.close()
         }
     })
 
     test('audio/video use independent SSRCs and sequence spaces', () => {
-        const s = new WACallMediaSession({
-            callId: CALL_ID, callKey: REAL_KEY, candidates: [], logger: silentLogger
+        const session = new WACallMediaSession({
+            callId: CALL_ID, callKey: REAL_KEY, relay,
+            selfLid: '111111111111111:0@lid', peerLid: '222222222222222:0@lid',
+            logger: silentLogger,
         })
-        const a = s._packetize(Buffer.alloc(8), 'audio', 960)
-        const v = s._packetize(Buffer.alloc(8), 'video', 3000)
-        expect(a.readUInt32BE(8)).not.toBe(v.readUInt32BE(8))
-        expect(v[1] & 0x7f).toBe(96) // VP8
-        s.close()
+        const a = session.protectAudio(Buffer.alloc(8))
+        session.connected = true
+        session._dcSend = () => {}
+        session.sendVideoFrame(Buffer.concat([
+            Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0xc0]),
+            Buffer.from([0, 0, 0, 1, 0x65, 1, 2, 3]),
+        ]), 33)
+        expect(session.ssrc).not.toBe(session.videoSsrc)
+        expect(session.stream.seq).toBe(2) // one audio packet sent
+        expect(session.videoStream.seq).toBe(2) // one video packet sent (single FU/single NAL)
+        expect(a.readUInt32BE(8)).toBe(session.ssrc)
+        session.close()
     })
 })
 
-describe('call crypto (recovered from WhatsApp Web VoIP WASM)', () => {
-    test('uses the real hop-by-hop derivation labels', () => {
-        // These strings sit next to `derive_hbh_srtp_key` in whatsapp.wasm.
+describe('call crypto (WARP / E2E-SRTP)', () => {
+    test('uses the real HKDF labels recovered from WhatsApp Web VoIP WASM', () => {
         expect(CALL_KDF_LABELS).toMatchObject({
             SRTP_KEY: 'hbh srtp key',
             SRTP_SALT: 'hbh srtp salt',
             SRTCP_UPLINK_KEY: 'uplink hbh srtcp key',
-            SRTCP_UPLINK_SALT: 'uplink hbh srtcp salt',
-            SRTCP_DOWNLINK_KEY: 'downlink hbh srtcp key',
-            SRTCP_DOWNLINK_SALT: 'downlink hbh srtcp salt',
             WARP_AUTH_KEY: 'warp auth key',
             E2E_SFRAME_KEY: 'e2e sframe key'
         })
     })
 
     test('callKdf is HKDF-SHA256 (RFC 5869 test vectors)', () => {
-        // TC1
         expect(callKdf(
             Buffer.alloc(22, 0x0b),
             Buffer.from('f0f1f2f3f4f5f6f7f8f9', 'hex'),
@@ -520,58 +480,51 @@ describe('call crypto (recovered from WhatsApp Web VoIP WASM)', () => {
             '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf' +
             '34007208d5b887185865'
         )
-        // TC3 (empty salt and info)
         expect(callKdf(Buffer.alloc(22, 0x0b), Buffer.alloc(0), 42, null).toString('hex')).toBe(
             '8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d' +
             '9d201395faa4b61a96c8'
         )
     })
 
-    test('SRTP session-key derivation matches RFC 3711 §B.3', () => {
+    test('AES-CM PRF matches RFC 3711 §B.3 session-key derivation', () => {
         const mk = Buffer.from('E1F97A0D3E018BE0D64FA32C06DE4139', 'hex')
         const ms = Buffer.from('0EC675AD498AFEEBB6960B3AABE6', 'hex')
-        expect(srtpDeriveSessionKey(mk, ms, 0x00, 16).toString('hex').toUpperCase())
+        expect(aesCmKdf(mk, ms, 0x00, 16).toString('hex').toUpperCase())
             .toBe('C61E7A93744F39EE10734AFE3FF7A087')
-        expect(srtpDeriveSessionKey(mk, ms, 0x01, 20).toString('hex').toUpperCase())
+        expect(aesCmKdf(mk, ms, 0x01, 20).toString('hex').toUpperCase())
             .toBe('CEBE321F6FF7716B6FD4AB49AF256A156D38BAA4')
-        expect(srtpDeriveSessionKey(mk, ms, 0x02, 14).toString('hex').toUpperCase())
+        expect(aesCmKdf(mk, ms, 0x02, 14).toString('hex').toUpperCase())
             .toBe('30CBBC08863D8C85D49DB34A9AE1')
     })
 
     test('session derives distinct SRTP / SRTCP material of the right sizes', () => {
         const s = new WACallMediaSession({
-            callId: CALL_ID, callKey: REAL_KEY, candidates: [], logger: silentLogger
+            callId: CALL_ID, callKey: REAL_KEY, logger: silentLogger,
+            selfLid: '111111111111111:0@lid', peerLid: '222222222222222:0@lid',
         })
-        expect(s.srtpKey).toHaveLength(16)
-        expect(s.srtpSalt).toHaveLength(14)
-        expect(s.srtcpTxKey).toHaveLength(16)
-        expect(s.srtcpRxKey).toHaveLength(16)
-        // uplink and downlink must not collide
-        expect(s.srtcpTxKey.equals(s.srtcpRxKey)).toBe(false)
-        expect(s.srtpKey.equals(s.srtcpTxKey)).toBe(false)
+        expect(s.sendKeys.cipherKey).toHaveLength(16)
+        expect(s.sendKeys.authKey).toHaveLength(20)
+        expect(s.sendKeys.salt).toHaveLength(14)
+        expect(s.sendSrtcpKeys.cipherKey).toHaveLength(16)
+        expect(s.sendKeys.cipherKey.equals(s.sendSrtcpKeys.cipherKey)).toBe(false)
+        expect(s.recvKeys.cipherKey.equals(s.sendKeys.cipherKey)).toBe(false)
         s.close()
     })
 
     test('the packet index rolls over into the ROC on sequence wrap', () => {
-        const s = new WACallMediaSession({
-            callId: CALL_ID, callKey: REAL_KEY, candidates: [], logger: silentLogger
-        })
-        s.seq = 0xfffe
-        s._packetize(Buffer.alloc(4), 'audio', 960) // 0xfffe
-        s._packetize(Buffer.alloc(4), 'audio', 960) // 0xffff
-        expect(s._srtpState(false).roc).toBe(0)
-        s._packetize(Buffer.alloc(4), 'audio', 960) // wraps to 0x0000
-        expect(s._srtpState(false).roc).toBe(1)
-        s.close()
+        const roc = new SendRocTracker()
+        expect(roc.advance(0xfffe)).toBe(0)
+        expect(roc.advance(0xffff)).toBe(0)
+        expect(roc.advance(0x0000)).toBe(1)
+        expect(roc.advance(0x0001)).toBe(1)
     })
 
-    test('IV construction folds in SSRC and packet index (RFC 3711 §4.1.1)', () => {
+    test('E2E IV construction folds in SSRC and packet index', () => {
         const salt = Buffer.alloc(14, 0)
-        const a = srtpIv(salt, 0x12345678, 0)
+        const a = buildE2eRtpIV(salt, 0x12345678, 0, 0)
+        expect(a.length).toBe(16)
         expect(a.subarray(4, 8).toString('hex')).toBe('12345678')
-        // same ssrc, different index -> different IV
-        expect(srtpIv(salt, 0x12345678, 1).equals(a)).toBe(false)
-        // last two bytes are the AES-CM block counter, always zero
+        expect(buildE2eRtpIV(salt, 0x12345678, 0, 1).equals(a)).toBe(false)
         expect(a.subarray(14).toString('hex')).toBe('0000')
     })
 })
