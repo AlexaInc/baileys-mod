@@ -100,7 +100,21 @@ async function run() {
     assert.strictEqual(m.interactiveMessage.carouselMessage.cards[0].nativeFlowMessage.messageVersion, 1, 'card nativeFlow messageVersion 1')
     assert.strictEqual(m.interactiveMessage.carouselMessage.cards[0].header.hasMediaAttachment, true, 'card header flagged')
 
-    console.log('interactive-message (iOS header/rows + Web messageVersion): 6/6 passed')
+    // 7. sections/list payload must emit a CLEAN listMessage only: the text
+    // branch sets extendedTextMessage first, and a dual-content proto
+    // (extendedTextMessage + listMessage) placeholders on WA Web.
+    m = await generateWAMessageContent(
+        { title: 'ALEXA MENU', buttonText: 'Open menu', footer: 'Powered by HANSAKA', text: '*T4* pick below.', sections: [{ title: 'select a Menu', rows: [{ title: 'Main', description: 'main menu', rowId: '.menu_util' }] }] },
+        { ...options, getUrlInfo: async () => undefined }
+    )
+    assert.deepStrictEqual(Object.keys(m), ['listMessage'], 'list payload emits listMessage only (no dual extendedTextMessage)')
+    const wireList = WAProto.Message.decode(WAProto.Message.encode(m).finish())
+    assert.ok(wireList.listMessage, 'wire listMessage present')
+    assert.ok(!wireList.extendedTextMessage, 'wire has no extendedTextMessage alongside list')
+    assert.strictEqual(wireList.listMessage.description, '*T4* pick below.', 'list description carries text')
+    assert.strictEqual(Number(wireList.listMessage.listType), WAProto.Message.ListMessage.ListType.SINGLE_SELECT, 'listType SINGLE_SELECT on wire')
+
+    console.log('interactive-message (iOS header/rows + Web messageVersion + clean list): 7/7 passed')
 }
 
 run().then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error(e); process.exit(1) })
