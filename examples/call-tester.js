@@ -38,6 +38,15 @@
  *  not a TTY (CI / pipes / sandboxes), append choice lines ("1", "3", ...)
  *  to CALL_TEST_INPUT_FILE and the menu reacts.
  *
+ *  REQUIREMENTS (checked at startup — the tester refuses to dial without them):
+ *    - ffmpeg: bundled via the ffmpeg-static dependency, or a system `ffmpeg`
+ *      on PATH. Without it the audio source is silent.
+ *    - mlowenc binary: modern WhatsApp clients negotiate MLow audio; without
+ *      the encoder NO audio RTP flows, the relay closes the media leg right
+ *      after accept and the call times out with no sound. Build it from
+ *      github.com/edgardmessias/opus_mlow (shim: stdin s16le -> mlow frames)
+ *      and set CALL_MLOWENC=/path/to/mlowenc. Bypass with CALL_TEST_ALLOW_NO_MLOW=1.
+ *
  *  ⚠️  Real calls are placed from your number. Use a throwaway/test account.
  * ============================================================================
  */
@@ -46,6 +55,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const { spawnSync } = require('child_process')
 const readline = require('readline')
 const P = require('pino')
 
@@ -126,7 +136,7 @@ let busy = false               // a dial/join/answer flow is in progress
 function watchSession(ses, callId) {
     session = ses
     try {
-        ses.on('closed', () => say(`[tester] media session closed callId=${callId}`))
+        ses.on('closed', () => say(`[tester] media session closed callId=${callId} packetsSent=${ses.stats?.packetsSent ?? '?'} (if this was not a hangup: the relay closed the media leg — usually because no audio RTP was flowing; see the [preflight] checks)`))
         ses.on('trackEnd', (info) => say(`[tester] audio track end ${JSON.stringify(info || {})}`))
     } catch { /* diagnostics only */ }
 }
@@ -332,6 +342,44 @@ async function start() {
 
     say(`[tester] starting... authDir=${AUTH_DIR} (scan QR if prompted)`)
 }
+
+/* ─── preflight: fail LOUDLY before dialing if the media toolchain is missing.
+   (Missing ffmpeg/mlowenc = silent call: no RTP -> relay drops the leg on
+   accept -> server timeout. We'd rather stop here than waste a call.) ─── */
+function preflight() {
+    let problems = 0
+
+    // ffmpeg — same resolution order as lib/Utils/call-media.js
+    let ff = null
+    try { ff = require('ffmpeg-static') } catch { /* not installed */ }
+    if (!ff) {
+        const probe = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' })
+        if (!probe.error) ff = 'ffmpeg (PATH)'
+    }
+    if (ff) say(`[preflight] ffmpeg OK (${ff})`)
+    else { problems++; sayErr('[preflight] ERROR: no ffmpeg found. Run `npm install` (ffmpeg-static is a dependency) or install ffmpeg on PATH.') }
+
+    // mlowenc — required for MLow-negotiating peers (all modern WA clients)
+    const mlowBin = process.env.CALL_MLOWENC || 'mlowenc'
+    const mlowPathOk = fs.existsSync(mlowBin)
+    const mlowSpawnOk = !mlowPathOk && !spawnSync(mlowBin, [], { encoding: 'utf8' }).error
+    if (mlowPathOk || mlowSpawnOk) {
+        say(`[preflight] mlowenc OK (${mlowBin})`)
+    } else if (process.env.CALL_TEST_ALLOW_NO_MLOW === '1') {
+        sayErr('[preflight] WARNING: mlowenc NOT found — MLow calls will carry NO audio (only proceed if your peer does not negotiate MLow).')
+    } else {
+        problems++
+        sayErr('[preflight] ERROR: mlowenc encoder not found (looked for: ' + mlowBin + ').')
+        sayErr('[preflight] Build it from https://github.com/edgardmessias/opus_mlow and run with CALL_MLOWENC=/path/to/mlowenc')
+        sayErr('[preflight] (or set CALL_TEST_ALLOW_NO_MLOW=1 to continue anyway — signaling-only test).')
+    }
+
+    if (problems) {
+        sayErr('[preflight] aborting before connecting — fix the above and re-run.')
+        process.exit(2)
+    }
+}
+preflight()
 
 process.on('unhandledRejection', (e) => sayErr(`[tester] unhandledRejection ${e?.stack || e?.message || e}`))
 process.on('uncaughtException', (e) => sayErr(`[tester] uncaughtException ${e?.stack || e?.message || e}`))
