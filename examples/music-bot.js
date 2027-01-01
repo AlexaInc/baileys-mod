@@ -239,7 +239,9 @@ function playNext(sock, groupJid, reply) {
     player.current = next
     player.playing = true
     try {
-        player.session.streamAudio(next)
+        // music-hd preset = CELT-FB 48kHz mono 64k via MLow-escape (clear songs);
+        // omit the quality arg (or use 'speech') for the default voice profile.
+        player.session.streamAudio(next, { preset: 'music-hd' })
         reply(`🎵 now playing:\n${next}`)
     } catch (e) {
         player.playing = false

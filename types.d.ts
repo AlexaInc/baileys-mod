@@ -657,6 +657,12 @@ export interface AudioQuality {
     sampleRate: number
     channels: number
     frameDuration: number
+    application?: string
+    /** Named preset from AUDIO_QUALITY_PRESETS ('speech' default, 'music', 'music-hd', 'music-max', ...).
+     *  The music* presets force the CELT-escape path for song playback. */
+    preset?: string
+    /** Force the CELT-escape path (music presets set this internally). */
+    escape?: boolean
 }
 
 export interface VideoQuality {
@@ -2451,6 +2457,11 @@ export function isJidMetaAI(jid: string): boolean
 /* ------------------------------------------------------------------ */
 
 export const DEFAULT_AUDIO_QUALITY: AudioQuality
+export const AUDIO_QUALITY_PRESETS: { [name: string]: AudioQuality & { application?: string; escape?: boolean } }
+export function resolveAudioQuality(
+    audioQuality?: Partial<AudioQuality> | null,
+    env?: { [key: string]: string | undefined }
+): { q: AudioQuality & { application?: string; escape?: boolean }; escape: boolean; preset: string | null }
 export const DEFAULT_VIDEO_QUALITY: VideoQuality
 
 /* ------------------------------------------------------------------ */

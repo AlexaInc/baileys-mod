@@ -191,6 +191,30 @@ session.streamMedia(input, { audio: {...}, video: { preset: '480p' } })
 session.close()             // leave the call / tear down transport
 ```
 
+#### Audio quality presets (music vs speech)
+
+`streamAudio` / `dialCall` / `connectCall` accept `audioQuality: { preset: '...' }` (per-track in queue mode too). The default stays speech-optimized; the `music*` presets force the CELT-escape path (standard Opus carried inside MLow-profile packets), which is far clearer for songs:
+
+| preset | shape | use |
+|---|---|---|
+| `speech` (default) | SILK-WB 16 kHz mono, 16k (native MLow encoder for MLow peers) | voice |
+| `speech-hd` | SILK-WB 16 kHz mono, 32k (non-MLow peers; MLow peers keep native) | voice, cleaner |
+| `music` | CELT-WB 16 kHz mono, 24k | songs, minimal bandwidth |
+| `music-plus` | CELT-WB 16 kHz mono, 32k | songs |
+| `music-hd` | CELT-FB 48 kHz mono, 64k | songs, clear (live-verified 2027-01-01) |
+| `music-hd-96` | CELT-FB 48 kHz mono, 96k | songs, top mono tier |
+| `music-stereo` | CELT-FB 48 kHz stereo, 64k | songs, stereo on a budget |
+| `music-max` | CELT-FB 48 kHz stereo, 96k | songs, stereo |
+| `music-max-128` | CELT-FB 48 kHz stereo, 128k | songs, experimental top tier |
+
+```js
+await sock.dialCall(number, 'song.mp3', { audioQuality: { preset: 'music-hd' } })
+session.streamAudio(next, { preset: 'music-max' })                    // per-track also works in queues
+session.append({ audio: 'song.mp3', audioQuality: { preset: 'music' } })
+```
+
+Explicit fields override the preset field-by-field. Env equivalents for a whole bot: `CALL_AUDIO_PRESET=music-hd`, or the legacy knobs `CALL_OPUS_ESCAPE=1` + `CALL_OPUS_BITRATE` / `CALL_OPUS_SAMPLE_RATE` (and `CALL_NATIVE_MLOW=0` also forces escape). Exported helpers: `AUDIO_QUALITY_PRESETS`, `resolveAudioQuality(audioQuality?, env?)`.
+
 ### Playback queue (append / pause / skip)
 
 `WACallMediaSession` carries an NTGCalls-style FIFO queue:
