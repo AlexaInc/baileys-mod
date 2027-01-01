@@ -34,3 +34,5 @@ testbot_auth2/
 turn-creds.json
 *.session
 *.jsonl
+/examples/call_tester_auth
+call-tester-input.txt
