@@ -261,7 +261,22 @@ async function run() {
         console.log('  ok 20: producer backpressure watermarks')
     }
 
-    console.log('call-queue: 20/20 passed')
+    // 21. _stopFfmpeg invalidates producer generation + destroys stdout
+    // (stale buffered tail must never reach the next track's demuxer)
+    {
+        const ses4 = makeSession()
+        let destroyed = 0, killed = 0
+        ses4._ff = { pid: 424242, kill: () => { killed++; return true }, stdout: { destroy: () => destroyed++ } }
+        const genBefore = ses4._ffGen || 0
+        ses4._stopFfmpeg()
+        assert.strictEqual(ses4._ff, null, 'producer cleared')
+        assert.strictEqual(destroyed, 1, 'producer stdout destroyed (buffered tail discarded)')
+        assert.strictEqual(killed, 1, 'producer SIGKILLed')
+        assert.ok((ses4._ffGen || 0) > genBefore, 'producer generation bumped')
+        console.log('  ok 21: stopFfmpeg generation guard + stdout destroy')
+    }
+
+    console.log('call-queue: 21/21 passed')
     process.exit(process.exitCode || 0)
 }
 
