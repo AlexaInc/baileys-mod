@@ -75,6 +75,26 @@ async function run() {
     assert.strictEqual(ses.pause(), false, 'double pause is a no-op')
     console.log('  ok 4: pause keeps position')
 
+    // 4b. regression: paused tick must NOT consume/send song frames even when
+    // no idle silence was ever cached (_silencePayload null after the
+    // track-start forceReset) -- it sends silence frames instead.
+    {
+        const sent = []
+        const realProtect = ses.protectAudio
+        const realDc = ses._dcSend
+        ses.protectAudio = (pl) => pl
+        ses._dcSend = (pl) => sent.push(Buffer.from(pl))
+        ses._silencePayload = null
+        ses._frameQueue = [Buffer.from([1, 2, 3]), Buffer.from([4, 5, 6])]
+        ses._tick()
+        assert.strictEqual(ses._frameQueue.length, 2, 'paused tick must not consume song frames')
+        assert.ok(sent.length >= 1, 'paused tick sends silence frames')
+        ses.protectAudio = realProtect
+        ses._dcSend = realDc
+        ses._sendAnchor = null; ses._sendSent = 0 // leave pacing anchor as found
+        console.log('  ok 4b: paused tick sends silence, consumes no song frames (null-cache regression)')
+    }
+
     // 5. resume: seamless flip-back, no restart/seek (buffered frames kept)
     assert.strictEqual(ses.resume(), true)
     assert.strictEqual(ses._testSrc, 'a.wav')
