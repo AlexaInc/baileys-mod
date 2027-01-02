@@ -242,7 +242,26 @@ async function run() {
     }
     console.log('  ok 19: appendM3U(url)')
 
-    console.log('call-queue: 19/19 passed')
+    // 20. producer backpressure: pause at high-water, resume at low-water
+    {
+        const ses2 = makeSession()
+        let paused = 0, resumed = 0
+        ses2._ff = { stdout: { pause: () => paused++, resume: () => resumed++ } }
+        ses2._frameQueue = new Array(12000).fill(Buffer.from([1]))
+        ses2._pauseProducerIfNeeded()
+        assert.strictEqual(paused, 1, 'producer paused at high-water')
+        ses2._pauseProducerIfNeeded()
+        assert.strictEqual(paused, 1, 'pause is idempotent while paused')
+        ses2._frameQueue.length = 5000
+        ses2._resumeProducerIfNeeded()
+        assert.strictEqual(resumed, 0, 'no resume above low-water')
+        ses2._frameQueue.length = 4000
+        ses2._resumeProducerIfNeeded()
+        assert.strictEqual(resumed, 1, 'producer resumed at low-water')
+        console.log('  ok 20: producer backpressure watermarks')
+    }
+
+    console.log('call-queue: 20/20 passed')
     process.exit(process.exitCode || 0)
 }
 
