@@ -67,20 +67,20 @@ async function run() {
     assert.ok(Math.abs(ses.getQueue().current.positionSec - 7.2) < 1e-9, 'positionSec=7.2')
     console.log('  ok 3: positionSec tracking')
 
-    // 4. pause: silence source, position kept
+    // 4. pause: pipeline kept intact (seamless pause), position kept
     assert.strictEqual(ses.pause(), true)
-    assert.strictEqual(ses._testSrc, null, 'paused -> silence source')
+    assert.strictEqual(ses._testSrc, 'a.wav', 'paused -> pipeline kept (no teardown)')
     assert.strictEqual(ses.getQueue().paused, true)
     assert.ok(Math.abs(ses.getQueue().current.positionSec - 7.2) < 1e-9, 'paused position frozen at 7.2')
     assert.strictEqual(ses.pause(), false, 'double pause is a no-op')
     console.log('  ok 4: pause keeps position')
 
-    // 5. resume: input-seek back to the kept offset
+    // 5. resume: seamless flip-back, no restart/seek (buffered frames kept)
     assert.strictEqual(ses.resume(), true)
     assert.strictEqual(ses._testSrc, 'a.wav')
-    assert.ok(Math.abs(ses._testSrcOpts.seekSec - 7.2) < 1e-9, 'resume seeks to 7.2')
+    assert.ok(Math.abs(ses.getQueue().current.positionSec - 7.2) < 1e-9, 'resume continues at 7.2 without restart')
     assert.strictEqual(ses.getQueue().paused, false)
-    console.log('  ok 5: resume seeks to offset')
+    console.log('  ok 5: resume seamless (no restart)')
 
     // 6. skip: next track, queue shrinks
     assert.strictEqual(ses.skip(), true)
